@@ -1,0 +1,10 @@
+__pycache__/
+*.so
+# ROMs e discos da Apple nunca entram no repositório
+*.rom
+*.ROM
+roms/
+*.dsk
+*.img
+*.hfv
+*.iso
