@@ -23,6 +23,7 @@ import struct
 import time
 
 from . import drivers, rsrcpatch
+from .disks import DiskDriver, Drive
 from .machine import CPU_68000, Machine, MachineError
 
 ROM_BASE = 0x400000
@@ -187,14 +188,22 @@ def default_xpram():
 
 class Classic:
     """A Mac Classic: CPU, RAM, the patched ROM and the answers to its
-    EMUL_OPs. `rom_disk` boots the System 6.0.3 inside the Classic's ROM."""
+    EMUL_OPs. `disks` are disk image files, one drive each (`disk_mode`:
+    see disks.Drive). `rom_disk` boots the System 6.0.3 inside the Classic's
+    ROM; by default it does unless one of the disks is a startup disk."""
 
-    def __init__(self, rom, rom_disk=True, clock=None):
+    def __init__(self, rom, rom_disk=None, clock=None, disks=(), disk_mode="cow"):
         if rom.family != "classic" or not rom.intact:
             raise BootError("esta ROM não é de um Mac SE/Classic intacto")
         self.rom = rom
         self.m = m = Machine(CPU_68000, stubs=False)
         data, self.ofs = patch_rom(rom.data)
+        # disk images, served by the .Disk driver (disks.py)
+        self.drives = [Drive(p, disk_mode) for p in disks]
+        self.disk = DiskDriver(self, self.drives)
+        if rom_disk is None:                # the ROM's System unless a disk has one
+            rom_disk = not any(d.bootable for d in self.drives)
+        self.rom_disk = rom_disk
         if rom_disk:
             data = data[:0x3F83C] + struct.pack(">H", NOP) + data[0x3F83E:]
         m.mv[ROM_BASE:ROM_BASE + len(data)] = data
@@ -221,6 +230,7 @@ class Classic:
         self.keys = []                   # ADB key codes waiting (bit 7 = released)
         self.keys_down = set()
         self.pending_adb = False
+        self.ticks_60 = 0
         self.reset()
 
     # -- the machine ------------------------------------------------------------------------
@@ -422,7 +432,7 @@ class Classic:
     def op_serial_close(self, r):
         r.d[0] = noErr
 
-    # floppy (.Sony) and disk image (.Disk) drivers: no drives yet
+    # floppy (.Sony): no drives; disk images go through .Disk
     def op_sony_open(self, r):
         m, dce = self.m, r.a[1]
         m.w32(dce + dCtlPosition, 0)
@@ -433,9 +443,22 @@ class Classic:
         m.w16(0x142, 0)                              # DskErr
         r.d[0] = noErr
 
+    def insert_disk(self, path, mode="cow"):
+        """Inserts a disk image while the Mac runs (False: no free drive or
+        the .Disk driver is not open yet)."""
+        return self.disk.insert(Drive(path, mode))
+
     def op_disk_open(self, r):
-        self.m.w32(r.a[1] + dCtlPosition, 0)
-        r.d[0] = noErr
+        r.d[0] = self.disk.open(r.a[0], r.a[1]) & 0xFFFFFFFF
+
+    def op_disk_prime(self, r):
+        r.d[0] = self.disk.prime(r.a[0], r.a[1]) & 0xFFFFFFFF
+
+    def op_disk_control(self, r):
+        r.d[0] = self.disk.control(r.a[0], r.a[1]) & 0xFFFFFFFF
+
+    def op_disk_status(self, r):
+        r.d[0] = self.disk.status(r.a[0], r.a[1]) & 0xFFFFFFFF
 
     def _no_drive(self, r):
         code = self.m.r16(r.a[0] + csCode)
@@ -444,8 +467,8 @@ class Classic:
     def _no_disk(self, r):
         r.d[0] = nsDrvErr & 0xFFFFFFFF
 
-    op_sony_prime = op_disk_prime = _no_disk
-    op_sony_control = op_sony_status = op_disk_control = op_disk_status = _no_drive
+    op_sony_prime = _no_disk
+    op_sony_control = op_sony_status = _no_drive
 
     def op_adbop(self, r):
         """ADBOp(): the ROM talking to the ADB mouse and keyboard
@@ -655,6 +678,9 @@ class Classic:
             m.w32(0x16A, m.r32(0x16A) + 1)              # Ticks
             if self.started:
                 self.timer_interrupt()
+                self.ticks_60 += 1
+                if self.ticks_60 % 60 == 0:
+                    self.disk.interrupt()                 # once a second
                 r.d[0] = 1           # the ROM's handler then runs the VBL tasks
         if self.pending_adb and self.started:
             self.pending_adb = False

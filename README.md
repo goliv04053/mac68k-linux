@@ -20,7 +20,9 @@ O estudo de viabilidade e a arquitetura estão em
 Com a ROM do Mac Classic, o mac68k já liga um Mac de verdade: o System
 6.0.3 que vem dentro da própria ROM chega ao Finder em poucos segundos,
 com o desktop inteiro numa janela do GNOME. Mouse e teclado funcionam
-(Ctrl é a tecla Command, Alt é a Option). As janelas separadas, uma por
+(Ctrl é a tecla Command, Alt é a Option). Imagens de disco (disquetes e
+HDs) entram como drives: com um disco de sistema do System 6.0.5 ou 6.0.7,
+o HyperCard 1.2.5 abre e mostra o Home. As janelas separadas, uma por
 janela do Mac, são o passo seguinte.
 
 O que já existe:
@@ -32,9 +34,15 @@ O que já existe:
 - **Boot da ROM** (`mac68k/classic.py`): os patches do Basilisk II para a
   ROM do Classic, portados para Python, e as respostas a cada parada:
   relógio e PRAM, Time Manager, interrupção de 60 Hz, ADB (mouse e
-  teclado), drivers de disco e de série vazios, e os patches nos recursos
+  teclado), driver de série vazio, e os patches nos recursos
   do System que trocariam essas partes (`mac68k/rsrcpatch.py`). O tempo do
   Mac é o relógio da CPU emulada, então um boot é sempre igual.
+- **Discos** (`mac68k/disks.py`): o driver `.Disk` do Basilisk II,
+  portado. Cada imagem (HFS cru, DiskCopy 4.2 ou com cabeçalho de até
+  511 bytes) vira um drive. Por padrão o Mac pode escrever, mas as mudanças
+  ficam só na memória e o arquivo não muda. Um disco de sistema dá boot no
+  lugar do System da ROM; os outros são montados depois do boot, como um
+  disquete inserido.
 - **Leitor de ROM**: confere a soma de verificação da Apple e diz de que
   Mac é a ROM. Teste a sua com `python3 -m mac68k rom ARQUIVO`.
 - **Ponte de janelas** (`mac68k/rootless.py`): cada janela do Mac mora num
@@ -67,6 +75,11 @@ Pela linha de comando:
 
     python3 -m mac68k boot classic.rom        # esta ROM, só desta vez
     python3 -m mac68k boot --png tela.png     # sem janela: 15 s de Mac e salva a tela
+    python3 -m mac68k boot --disco sistema.img --disco hypercard.img
+
+Com o Mac ligado, dá também para arrastar uma imagem de disco para a
+janela: o disco aparece no Finder em um segundo. Imagens de disco da Apple
+(System, HyperCard) ficam por sua conta, como a ROM.
 
 `--escala 1` mostra os pixels do Mac no tamanho original.
 
@@ -74,7 +87,8 @@ O protótipo das janelas separadas, com o programa de teste:
 
     python3 -m mac68k demo
 
-Testes, sem interface gráfica (os de boot só rodam com a ROM):
+Testes, sem interface gráfica (os de boot só rodam com a ROM; os de disco
+criam volumes HFS com `pip install machfs`):
 
     MAC68K_ROM=classic.rom python3 -m unittest discover -s tests
 

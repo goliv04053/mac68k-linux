@@ -7,6 +7,7 @@ so the Mac's cursor follows the Linux pointer, which is hidden over the
 screen; keys go in as ADB key codes, Ctrl as Command and Alt as Option.
 """
 
+import os
 import sys
 import time
 
@@ -19,6 +20,7 @@ gi.require_version("Graphene", "1.0")
 from gi.repository import Adw, Gdk, Gio, GLib, Graphene, Gsk, Gtk  # noqa: E402
 
 from . import classic, settings  # noqa: E402
+from .disks import is_disk_image  # noqa: E402
 from .rom import RomError  # noqa: E402
 
 APP_ID = "io.github.goliv04053.Mac68kLinux"
@@ -123,9 +125,10 @@ class MacApp(Adw.Application):
     away. The ROM is never part of mac68k: it stays on the user's computer.
     """
 
-    def __init__(self, scale=2, rom=None):
+    def __init__(self, scale=2, rom=None, disks=()):
         super().__init__(application_id=APP_ID)
         self.scale = scale
+        self.disks = list(disks)
         self.forced_rom = rom
         self.mac = None
         self.timer = None
@@ -190,7 +193,8 @@ class MacApp(Adw.Application):
             description=("Arraste para cá a ROM de um Mac que você tem (o arquivo da ROM ou um "
                          "ZIP com ROMs), ou escolha o arquivo.\n\nO mac68k confere a ROM, guarda "
                          "uma cópia só neste computador e passa a usá-la sempre. Por enquanto, "
-                         "a ROM do Mac Classic."))
+                         "a ROM do Mac Classic.\n\nCom o Mac ligado, arraste para a janela uma "
+                         "imagem de disco (disquete ou HD) para inserir o disco."))
         button = Gtk.Button(label="Escolher a ROM…", halign=Gtk.Align.CENTER)
         button.add_css_class("pill")
         button.add_css_class("suggested-action")
@@ -229,6 +233,15 @@ class MacApp(Adw.Application):
         if not path:
             self._toast("Esse arquivo não está numa pasta local")
             return
+        if self.mac is not None and is_disk_image(path):
+            try:
+                ok = self.mac.insert_disk(path)
+            except OSError as e:
+                self._toast("Não deu para abrir o disco: %s" % e.strerror)
+                return
+            self._toast(("Disco “%s” inserido" if ok else "Não há mais drives livres para “%s”")
+                        % os.path.basename(path))
+            return
         try:
             r = settings.install_rom(path)
         except RomError as e:
@@ -263,9 +276,12 @@ class MacApp(Adw.Application):
     def _boot(self, rom):
         self._stop()
         try:
-            self.mac = classic.Classic(rom)
+            self.mac = classic.Classic(rom, disks=self.disks)
         except classic.BootError as e:
             self._toast(str(e))
+            return
+        except OSError as e:
+            self._toast("Não deu para abrir o disco %s: %s" % (e.filename, e.strerror))
             return
         old = self.stack.get_child_by_name("mac")
         if old is not None:
@@ -313,7 +329,8 @@ class MacApp(Adw.Application):
         return True
 
 
-def run_app(scale=2, rom=None):
+def run_app(scale=2, rom=None, disks=()):
     """Opens mac68k: with `rom` (a Rom), boots it this time only; without,
-    boots the default ROM or asks for one."""
-    return MacApp(scale, rom).run([sys.argv[0]])
+    boots the default ROM or asks for one. `disks` are disk image files to
+    insert (a startup disk among them boots instead of the ROM's System)."""
+    return MacApp(scale, rom, disks).run([sys.argv[0]])
