@@ -1,4 +1,4 @@
-"""The whole Mac screen in one GNOME window ("tela inteira" mode).
+"""The mac68k app window, and the whole Mac screen in it ("Desktop do Mac").
 
 This is the first way a booted ROM shows up on Linux, and later the
 fallback for programs that draw straight onto the screen. The Mac runs in
@@ -16,9 +16,10 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 gi.require_version("Gsk", "4.0")
 gi.require_version("Graphene", "1.0")
-from gi.repository import Adw, Gdk, GLib, Graphene, Gsk, Gtk  # noqa: E402
+from gi.repository import Adw, Gdk, Gio, GLib, Graphene, Gsk, Gtk  # noqa: E402
 
-from . import classic  # noqa: E402
+from . import classic, settings  # noqa: E402
+from .rom import RomError  # noqa: E402
 
 APP_ID = "io.github.goliv04053.Mac68kLinux"
 
@@ -115,41 +116,192 @@ class ScreenView(Gtk.Widget):
         snap.append_scaled_texture(self.texture, Gsk.ScalingFilter.NEAREST, rect)
 
 
-class ScreenApp(Adw.Application):
-    def __init__(self, mac, title, scale):
-        super().__init__(application_id=APP_ID + ".Tela")
-        self.mac, self.title, self.scale = mac, title, scale
+class MacApp(Adw.Application):
+    """The mac68k app. The first time, it asks for the ROM of a Mac the
+    user owns (dropped on the window or picked with the GNOME file
+    chooser), keeps it as the default, and from then on boots it straight
+    away. The ROM is never part of mac68k: it stays on the user's computer.
+    """
+
+    def __init__(self, scale=2, rom=None):
+        super().__init__(application_id=APP_ID)
+        self.scale = scale
+        self.forced_rom = rom
+        self.mac = None
+        self.timer = None
         self.connect("activate", self._activate)
 
+    # -- window -----------------------------------------------------------------------------
     def _activate(self, app):
-        win = Adw.ApplicationWindow(application=app)
-        win.set_title(self.title)
+        if self.get_active_window():
+            self.get_active_window().present()
+            return
+        self.win = win = Adw.ApplicationWindow(application=app, title="mac68k")
+        win.set_default_size(classic.SCREEN_W * self.scale + 24, classic.SCREEN_H * self.scale + 72)
+        self.title = Adw.WindowTitle(title="mac68k")
         header = Adw.HeaderBar()
-        header.set_title_widget(Adw.WindowTitle(title=self.title, subtitle="Mac Classic"))
-        self.view = ScreenView(self.mac, self.scale)
+        header.set_title_widget(self.title)
+        header.pack_end(self._menu_button())
+        self.stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE)
+        self.stack.add_named(self._welcome(), "welcome")
+        self.toasts = Adw.ToastOverlay(child=self.stack)
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         box.append(header)
-        box.append(self.view)
+        box.append(self.toasts)
+        self.toasts.set_vexpand(True)
+        win.set_content(box)
+
+        drop = Gtk.DropTarget.new(Gio.File, Gdk.DragAction.COPY)
+        drop.connect("drop", lambda t, f, x, y: self._use_file(f.get_path()) or True)
+        win.add_controller(drop)
+
+        for name, cb in (("choose-rom", lambda *a: self._choose()),
+                         ("forget-rom", lambda *a: self._forget()),
+                         ("about", lambda *a: self._about())):
+            act = Gio.SimpleAction.new(name, None)
+            act.connect("activate", cb)
+            self.add_action(act)
+        self.lookup_action("forget-rom").set_enabled(False)
+
+        win.present()
+        rom = self.forced_rom or settings.default_rom()
+        if rom is not None:
+            self._boot(rom)
+
+    def _menu_button(self):
+        menu = Gio.Menu()
+        menu.append("Desktop do Mac", "app.show-desktop")
+        roms = Gio.Menu()
+        roms.append("Trocar a ROM…", "app.choose-rom")
+        roms.append("Esquecer a ROM", "app.forget-rom")
+        menu.append_section(None, roms)
+        about = Gio.Menu()
+        about.append("Sobre o mac68k", "app.about")
+        menu.append_section(None, about)
+        act = Gio.SimpleAction.new("show-desktop", None)
+        act.connect("activate", lambda *a: self.stack.get_child_by_name("mac") and self.stack.set_visible_child_name("mac"))
+        self.add_action(act)
+        return Gtk.MenuButton(icon_name="open-menu-symbolic", menu_model=menu, tooltip_text="Menu principal")
+
+    def _welcome(self):
+        page = Adw.StatusPage(
+            icon_name="computer-symbolic",
+            title="Bem-vindo ao mac68k",
+            description=("Arraste para cá a ROM de um Mac que você tem (o arquivo da ROM ou um "
+                         "ZIP com ROMs), ou escolha o arquivo.\n\nO mac68k confere a ROM, guarda "
+                         "uma cópia só neste computador e passa a usá-la sempre. Por enquanto, "
+                         "a ROM do Mac Classic."))
+        button = Gtk.Button(label="Escolher a ROM…", halign=Gtk.Align.CENTER)
+        button.add_css_class("pill")
+        button.add_css_class("suggested-action")
+        button.set_action_name("app.choose-rom")
+        page.set_child(button)
+        return page
+
+    def _toast(self, text):
+        self.toasts.add_toast(Adw.Toast(title=GLib.markup_escape_text(text), timeout=6))
+
+    # -- the ROM ----------------------------------------------------------------------------
+    def _choose(self):
+        dialog = Gtk.FileDialog(title="Escolher a ROM do Mac", modal=True)
+        filters = Gio.ListStore.new(Gtk.FileFilter)
+        f = Gtk.FileFilter(name="ROMs de Mac e arquivos ZIP")
+        for pat in ("*.rom", "*.ROM", "*.bin", "*.zip", "*.ZIP"):
+            f.add_pattern(pat)
+        filters.append(f)
+        every = Gtk.FileFilter(name="Todos os arquivos")
+        every.add_pattern("*")
+        filters.append(every)
+        dialog.set_filters(filters)
+        dialog.set_default_filter(f)
+
+        def done(d, res):
+            try:
+                gfile = d.open_finish(res)
+            except GLib.Error:
+                return                              # cancelled
+            if gfile is not None:
+                self._use_file(gfile.get_path())
+
+        dialog.open(self.win, None, done)
+
+    def _use_file(self, path):
+        if not path:
+            self._toast("Esse arquivo não está numa pasta local")
+            return
+        try:
+            r = settings.install_rom(path)
+        except RomError as e:
+            self._toast(str(e)[:1].upper() + str(e)[1:])
+            return
+        self._toast("%s guardada como ROM padrão" % (r.model or "ROM"))
+        self._boot(r)
+
+    def _forget(self):
+        self._stop()
+        settings.forget_rom()
+        self.forced_rom = None
+        old = self.stack.get_child_by_name("mac")
+        self.stack.set_visible_child_name("welcome")
+        if old is not None:
+            self.stack.remove(old)
+        self.title.set_title("mac68k")
+        self.title.set_subtitle("")
+        self.lookup_action("forget-rom").set_enabled(False)
+        self._toast("A ROM foi esquecida e a cópia do mac68k, apagada")
+
+    def _about(self):
+        about = Adw.AboutDialog(
+            application_name="mac68k", application_icon="computer-symbolic",
+            developer_name="Claude (Anthropic), a pedido de Gabriel",
+            license_type=Gtk.License.GPL_3_0, website="https://github.com/goliv04053/mac68k-linux",
+            comments="Programas do Mac clássico (68k) no GNOME, com a ROM de um Mac que você tem.")
+        about.add_credit_section("Baseado em", ["Basilisk II (patches de ROM)", "Musashi (CPU 68000)"])
+        about.present(self.win)
+
+    # -- the Mac ----------------------------------------------------------------------------
+    def _boot(self, rom):
+        self._stop()
+        try:
+            self.mac = classic.Classic(rom)
+        except classic.BootError as e:
+            self._toast(str(e))
+            return
+        old = self.stack.get_child_by_name("mac")
+        if old is not None:
+            self.stack.remove(old)
+        self.view = ScreenView(self.mac, self.scale)
         self.view.set_vexpand(True)
         self.view.set_hexpand(True)
-        win.set_content(box)
-        win.present()
+        self.stack.add_named(self.view, "mac")
+        self.stack.set_visible_child_name("mac")
+        self.title.set_title(rom.model or rom.family_name or "Mac")
+        self.title.set_subtitle("Desktop do Mac")
+        self.lookup_action("forget-rom").set_enabled(self.forced_rom is None)
         self.view.grab_focus()
         self.start = time.monotonic()
         self.ticks = 0
         self.screen_lo = None
-        GLib.timeout_add(16, self._frame)
+        self.timer = GLib.timeout_add(16, self._frame)
+
+    def _stop(self):
+        if self.timer:
+            GLib.source_remove(self.timer)
+            self.timer = None
+        self.mac = None
 
     def _frame(self):
         mac = self.mac
+        if mac is None:
+            return False
         due = int((time.monotonic() - self.start) * 60)
         n = max(1, min(4, due - self.ticks))       # catch up a little, never spiral
         self.ticks = max(self.ticks + n, due - 4)
         try:
             mac.run(classic.TICK_CYCLES * n)
         except classic.BootError as e:
-            print("mac68k:", e, file=sys.stderr)
-            self.quit()
+            self._toast("O Mac parou: %s" % e)
+            self.timer = None
             return False
         base = mac.screen_base
         if 0 < base < classic.RAM_SIZE:
@@ -161,7 +313,7 @@ class ScreenApp(Adw.Application):
         return True
 
 
-def run_rom(rom, scale=2, rom_disk=True):
-    mac = classic.Classic(rom, rom_disk=rom_disk)
-    title = rom.model or rom.family_name
-    return ScreenApp(mac, title, scale).run([sys.argv[0]])
+def run_app(scale=2, rom=None):
+    """Opens mac68k: with `rom` (a Rom), boots it this time only; without,
+    boots the default ROM or asks for one."""
+    return MacApp(scale, rom).run([sys.argv[0]])

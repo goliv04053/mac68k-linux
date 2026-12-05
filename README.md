@@ -50,12 +50,25 @@ No Fedora:
     sudo dnf install python3-gobject gtk4 libadwaita gcc
     sh mac68k/cpu/build.sh
 
-Com a ROM do Mac Classic (512 KB) que você tem:
+Depois, abra o mac68k:
 
-    python3 -m mac68k boot classic.rom
+    python3 -m mac68k
+
+Na primeira vez ele pede a ROM de um Mac que você tem: arraste o arquivo
+para a janela ou escolha pelo botão (vale também um ZIP com várias ROMs;
+ele pega a que sabe ligar, por enquanto a do Mac Classic). O mac68k confere
+a soma de verificação, guarda uma cópia em `~/.local/share/mac68k/roms/` e
+passa a usá-la sempre: das próximas vezes o Mac liga direto. A cópia fica
+só no seu computador. No menu da janela dá para trocar ou esquecer a ROM, e
+o item "Desktop do Mac" mostra o desktop inteiro do Mac (hoje a única
+vista; quando as janelas separadas chegarem, ele continua como opção).
+
+Pela linha de comando:
+
+    python3 -m mac68k boot classic.rom        # esta ROM, só desta vez
+    python3 -m mac68k boot --png tela.png     # sem janela: 15 s de Mac e salva a tela
 
 `--escala 1` mostra os pixels do Mac no tamanho original.
-`--png tela.png` não abre janela: roda 15 segundos de Mac e salva a tela.
 
 O protótipo das janelas separadas, com o programa de teste:
 

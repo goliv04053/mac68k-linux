@@ -38,8 +38,9 @@ MODELS = {
     0x368CADFE: "Macintosh IIci",
 }
 
-# what this version of mac68k can boot, by family
-SUPPORTED = {"classic"}
+# what this version of mac68k can boot: the ROM patches are at fixed
+# addresses of one ROM, so support goes by checksum, not by family
+BOOTABLE = {0xA49F9914}                 # Macintosh Classic
 
 SIZES = (64 << 10, 128 << 10, 256 << 10, 512 << 10, 1 << 20)
 
@@ -87,7 +88,7 @@ class Rom:
 
     @property
     def supported(self):
-        return self.intact and self.family in SUPPORTED
+        return self.intact and self.stored in BOOTABLE
 
     def describe(self):
         lines = []
@@ -98,10 +99,10 @@ class Rom:
             self.stored, "confere" if self.intact else "NÃO confere, calculada %08X" % self.computed))
         if not self.intact:
             lines.append("o arquivo está incompleto ou danificado")
-        elif self.family in SUPPORTED:
+        elif self.supported:
             lines.append("suportada por esta versão do mac68k")
         else:
-            lines.append("ainda não suportada (por enquanto só a família SE/Classic)")
+            lines.append("ainda não suportada (por enquanto só a ROM do Mac Classic)")
         return "\n".join(lines)
 
 

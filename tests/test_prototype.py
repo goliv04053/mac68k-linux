@@ -117,11 +117,12 @@ class RomTest(unittest.TestCase):
             data[1000] ^= 1
         return rom.Rom(bytes(data))
 
-    def test_intact_classic_family_is_supported(self):
+    def test_classic_family_is_recognised_but_only_known_roms_boot(self):
         r = self.make(0x0276)
         self.assertTrue(r.intact)
         self.assertEqual(r.family, "classic")
-        self.assertTrue(r.supported)
+        self.assertFalse(r.supported)                                  # not the Classic's checksum
+        self.assertIn("ainda não suportada", r.describe())
 
     def test_classic_rom_disk_is_outside_the_checksum(self):
         data = bytearray(self.make(0x0276, 256 << 10).data) + bytes(range(256)) * 1024
