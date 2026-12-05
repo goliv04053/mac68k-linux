@@ -51,18 +51,41 @@ def layout(size, head):
     return start, size - start
 
 
+def hfs_partition(f):
+    """(first byte, length) of the first HFS partition of a disk with an
+    Apple partition map (hard disk and CD-ROM images), or None."""
+    f.seek(0)
+    if f.read(2) != b"ER":
+        return None
+    for i in range(1, 64):
+        f.seek(512 * i)
+        entry = f.read(512)
+        if entry[:2] != b"PM":
+            break
+        start, count = struct.unpack_from(">II", entry, 8)
+        if entry[48:80].split(b"\0")[0] == b"Apple_HFS":
+            return start * 512, count * 512
+        if i >= struct.unpack_from(">I", entry, 4)[0]:
+            break
+    return None
+
+
 def is_disk_image(path):
     """True if the file holds a Mac volume (HFS, HFS+ or MFS)."""
     try:
         size = os.path.getsize(path)
+        if size < 400 * 1024:
+            return False
         with open(path, "rb") as f:
-            head = f.read(2048)
+            part = hfs_partition(f)
+            if part is None:
+                f.seek(0)
+                part = layout(size, f.read(2048))
+            start = part[0]
+            f.seek(start + 1024)
+            return f.read(2) in (b"BD", b"H+", b"\xd2\xd7")
     except OSError:
         return False
-    if size < 400 * 1024:
-        return False
-    start, _ = layout(size, head)
-    return head[start + 1024:start + 1026] in (b"BD", b"H+", b"\xd2\xd7")
 
 
 class Drive:
@@ -81,8 +104,11 @@ class Drive:
         self.changed = {}              # block number -> 512 bytes, for "cow"
         self.f = open(path, "r+b" if mode == "rw" else "rb")
         size = os.fstat(self.f.fileno()).st_size
-        self.f.seek(0)
-        self.start, length = layout(size, self.f.read(2048))
+        part = hfs_partition(self.f)
+        if part is None:
+            self.f.seek(0)
+            part = layout(size, self.f.read(2048))
+        self.start, length = part
         self.blocks = length // 512
         self.f.seek(self.start)
         self.bootable = self.f.read(2) == b"LK"      # boot blocks: a startup disk

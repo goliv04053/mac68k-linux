@@ -43,7 +43,12 @@ int mac_init(int cpu_type)
     memset(mem, 0, MEM_SIZE);
     memset(dirty, 0, sizeof dirty);
     memset(readonly, 0, sizeof readonly);
+    /* a new machine starts at time zero with no interrupt pending, even
+     * when an earlier one ran in this process */
+    total_cycles = icount = 0;
+    stopped = 0;
     m68k_set_cpu_type(cpu_type);
+    m68k_set_irq(0);
     return 0;
 }
 

@@ -40,11 +40,17 @@ O que já existe:
   do System que trocariam essas partes (`mac68k/rsrcpatch.py`). O tempo do
   Mac é o relógio da CPU emulada, então um boot é sempre igual.
 - **Discos** (`mac68k/disks.py`): o driver `.Disk` do Basilisk II,
-  portado. Cada imagem (HFS cru, DiskCopy 4.2 ou com cabeçalho de até
-  511 bytes) vira um drive. Por padrão o Mac pode escrever, mas as mudanças
+  portado. Cada imagem (HFS cru, DiskCopy 4.2, com cabeçalho de até
+  511 bytes, ou com mapa de partições da Apple, como as de HDs e CDs) vira
+  um drive. Por padrão o Mac pode escrever, mas as mudanças
   ficam só na memória e o arquivo não muda. Um disco de sistema dá boot no
   lugar do System da ROM; os outros são montados depois do boot, como um
   disquete inserido.
+- **System 7**: o CD do System 7.5.3 dá boot com a ROM do Classic e chega
+  ao Finder, com o File System Manager 1.2 (o que o extfs do Basilisk II
+  precisa para mostrar uma pasta ao vivo). Para isso o mac68k desliga, como
+  faz no System 6, o gerenciador de ADB e o despachante de interrupções da
+  VIA que o System 7 traz. Programas no System 7 ainda não foram testados.
 - **Pasta do Linux como disco** (`mac68k/hfsfolder.py`): uma pasta vira
   um disco HFS de verdade para o System 6, montado com o
   [machfs](https://github.com/elliotnunn/machfs). Dois segundos depois de o

@@ -14,7 +14,7 @@ component (no sound yet).
 
 import struct
 
-NOP, RTS, JMP_A0 = 0x4E71, 0x4E75, 0x4ED0
+NOP, RTS, JMP_A0, JMP_ABS = 0x4E71, 0x4E75, 0x4ED0, 0x4EF9
 EMUL_FIX_BOOTSTACK, EMUL_SCSI_DISPATCH, EMUL_BLOCK_MOVE = 0x7108, 0x7128, 0x7130
 ROM85_VALUE = 0x028E
 
@@ -60,13 +60,22 @@ def check_load(m, rtype, rid, addr, size):
             put(b + 10, NOP)
             put(b + 18, NOP)
             done.append("Time Manager (6.0.8)")
+        b = _find(data, bytes((0x22, 0x78, 0x01, 0xD4, 0x70, 0x7F, 0xC0, 0x29, 0x1A, 0x00,
+                               0xC0, 0x29, 0x1C, 0x00)))
+        if b:                                       # level 1 dispatcher, 7.5.3
+            # it picks the handler from the VIA's flags, which mac68k has
+            # not got: always the 60 Hz one, which asks mac68k (ADB too)
+            put(b + 4, 0x7002, NOP, NOP, NOP, NOP)
+            done.append("interrupção da VIA (System 7)")
     elif key == (fourcc("ptch"), 26):
         b = _find(data, bytes((0x40, 0x83, 0x36, 0x10)))
         if b:
             a = 0x400000 + 0x33610
             put(b, a >> 16, a & 0xFFFF)
             done.append("trap ABC4")
-    elif key == (fourcc("ptch"), 34):
+    elif key in ((fourcc("ptch"), 34), (fourcc("lpch"), 6)):
+        # 6.0.8's ptch 34, and System 7's ADB Manager for the SE and the
+        # Classic (lpch 6, 7.5.3): same code, same patches
         b = _find(data, bytes((0x22, 0x78, 0x01, 0xD4, 0x10, 0x11, 0x02, 0x00, 0x00, 0x30)))
         if b:
             put(b + 14, NOP)
@@ -75,6 +84,14 @@ def check_load(m, rtype, rid, addr, size):
         if b:
             put(b, NOP, NOP)
             done.append("ADBOp")
+        # System 7 installs its ADBOp as a linked patch: send it to the ROM's,
+        # which mac68k answers (the ROM patch at 0x3880)
+        b = _find(data, bytes((0x48, 0xE7, 0x10, 0x30, 0x26, 0x78, 0x0C, 0xF8, 0x40, 0xE7,
+                               0x00, 0x7C, 0x07, 0x00, 0x22, 0x6B, 0x01, 0x48)))
+        if b:
+            a = 0x400000 + 0x3880
+            put(b, JMP_ABS, a >> 16, a & 0xFFFF)
+            done.append("ADBOp (System 7)")
     elif key == (fourcc("gpch"), 750):
         b = _find(data, bytes((0x20, 0x5F, 0x22, 0x5F, 0x0C, 0x38, 0x00, 0x04, 0x01, 0x2F)))
         if b:

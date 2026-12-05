@@ -7,7 +7,8 @@ test_classic.py. Nenhuma imagem de disco da Apple entra no repositório:
 o teste do HyperCard só roda com MAC68K_SISTEMA (o disco "System Tools"
 do System 6.0.7) e MAC68K_HYPERCARD (o disquete "HyperCard & Stacks" do
 HyperCard 1.2.5). Com o 6.0.5 o HyperCard abre, mas ao sair fica esperando
-o Sound Manager, que ainda não tem som por trás.
+o Sound Manager, que ainda não tem som por trás. O teste do System 7 usa
+MAC68K_SISTEMA7, o CD do System 7.5.3 (imagem com mapa de partições).
 """
 
 import os
@@ -28,6 +29,7 @@ except ImportError:
 ROM_PATH = os.environ.get("MAC68K_ROM")
 SYSTEM_DISK = os.environ.get("MAC68K_SISTEMA")
 HYPERCARD_DISK = os.environ.get("MAC68K_HYPERCARD")
+SYSTEM7_DISK = os.environ.get("MAC68K_SISTEMA7")
 
 
 def hfs_volume(name, files=(), size=800 * 1024):
@@ -78,6 +80,25 @@ class LayoutTest(unittest.TestCase):
         self.assertTrue(disks.is_disk_image(self.file(img)))
         d = disks.Drive(self.file(img))
         self.assertEqual(d.blocks, 1600)
+        d.close()
+
+    def test_partitioned_disk(self):
+        # hard disk and CD-ROM images: driver descriptor, partition map, and
+        # the volume in the first Apple_HFS partition
+        img = bytearray(512 * 70)
+        img[0:2] = b"ER"
+        for i, (start, count, ptype) in enumerate(((1, 3, b"Apple_partition_map"),
+                                                    (4, 2, b"Apple_Driver43"),
+                                                    (70, 1600, b"Apple_HFS")), 1):
+            e = 512 * i
+            img[e:e + 2] = b"PM"
+            struct.pack_into(">III", img, e + 4, 3, start, count)
+            img[e + 48:e + 48 + len(ptype)] = ptype
+        img += fake_hfs()
+        path = self.file(bytes(img))
+        self.assertTrue(disks.is_disk_image(path))
+        d = disks.Drive(path)
+        self.assertEqual((d.start, d.blocks, d.name), (70 * 512, 1600, "Teste"))
         d.close()
 
     def test_not_a_disk(self):
@@ -196,6 +217,23 @@ class HyperCardTest(unittest.TestCase):
         mac.press_key(0x37, False)
         mac.run(classic.CLOCK_HZ * 5)
         self.assertTrue(mac.app_quit)
+
+
+
+@unittest.skipUnless(ROM_PATH and SYSTEM7_DISK, "defina MAC68K_ROM e MAC68K_SISTEMA7 (CD do System 7.5.3)")
+class System7Test(unittest.TestCase):
+    def test_system_7_5_reaches_the_finder_with_the_file_system_manager(self):
+        r = rom.Rom.load(ROM_PATH)
+        mac = classic.Classic(r, clock=3000000000, disks=[SYSTEM7_DISK])
+        mac.run(classic.CLOCK_HZ * 30)
+        self.assertEqual(mac.app_name, "Finder")
+        self.assertEqual(mac.volumes()[:1], ["System 7.5 Version 7.5.3"])
+        g = classic.Regs()
+        g.d[0] = struct.unpack(">I", b"fsm ")[0]
+        mac.execute68k_trap(0xA1AD, g)                  # Gestalt
+        self.assertEqual(g.d[0], 0)
+        self.assertGreaterEqual(g.a[0], 0x120)          # FSM 1.2, what extfs needs
+        self.assertEqual(mac.unhandled, {})
 
 
 if __name__ == "__main__":
