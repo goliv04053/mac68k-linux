@@ -129,3 +129,87 @@ def menus(m):
             title_s = title.decode("mac_roman", "replace")
         out.append((menu_id, title_s, bool(flags & 1), items))
     return out
+
+
+def fourcc(s):
+    return struct.unpack(">I", s.encode("mac_roman"))[0]
+
+
+CurApRefNum = 0x900
+
+
+def app_icon(mac):
+    """The running program's own icon as the Finder shows it: 128 bytes of
+    32x32 picture and 128 of mask (its ICN#), found through its BNDL and
+    FREF resources. None if it has none. Runs in the program's context."""
+    m = mac.m
+    ref = m.s16(CurApRefNum)
+    old = call(mac, 0xA994, result=2)                          # CurResFile
+    call(mac, 0xA998, (2, ref))                                # UseResFile
+    try:
+        icon_id = None
+        bndl = _get1(mac, "BNDL", None)
+        if bndl:
+            local = None
+            for i in range(1, call(mac, 0xA80D, (4, fourcc("FREF")), result=2) + 1):
+                h = call(mac, 0xA80E, (4, fourcc("FREF")), (2, i), result=4)   # Get1IndResource
+                p = m.r32(h) if h else 0
+                if p and m.r32(p) == fourcc("APPL"):
+                    local = m.s16(p + 4)
+                    break
+            p = m.r32(bndl)
+            ntypes = m.s16(p + 6) + 1
+            q = p + 8
+            for _ in range(ntypes if 0 < ntypes < 16 else 0):
+                rtype, n = m.r32(q), m.s16(q + 4) + 1
+                q += 6
+                for _ in range(n if 0 < n < 64 else 0):
+                    if rtype == fourcc("ICN#") and m.s16(q) == local:
+                        icon_id = m.s16(q + 2)
+                    q += 4
+        h = _get1(mac, "ICN#", icon_id) if icon_id is not None else 0
+        if not h:
+            # no BNDL: the program's first ICN#
+            if call(mac, 0xA80D, (4, fourcc("ICN#")), result=2):
+                h = call(mac, 0xA80E, (4, fourcc("ICN#")), (2, 1), result=4)
+        p = m.r32(h) if h else 0
+        return bytes(m.rbytes(p, 256)) if p else None
+    finally:
+        call(mac, 0xA998, (2, old))
+
+
+def _get1(mac, rtype, rid):
+    """Get1Resource, or with rid None the first resource of the type."""
+    if rid is None:
+        if not call(mac, 0xA80D, (4, fourcc(rtype)), result=2):   # Count1Resources
+            return 0
+        return call(mac, 0xA80E, (4, fourcc(rtype)), (2, 1), result=4)
+    return call(mac, 0xA81F, (4, fourcc(rtype)), (2, rid), result=4)
+
+
+def icon_png(icon, path, scale=4):
+    """Writes a 32x32 ICN# (picture + mask) as a PNG with transparency."""
+    import zlib
+    size = 32 * scale
+    rows = []
+    for y in range(size):
+        row = bytearray(b"\0")
+        sy = y // scale
+        for x in range(size):
+            sx = x // scale
+            bit = 0x80 >> (sx & 7)
+            black = icon[sy * 4 + sx // 8] & bit
+            opaque = icon[128 + sy * 4 + sx // 8] & bit
+            row += bytes((0, 0, 0, 255)) if black else bytes((255, 255, 255, 255 if opaque else 0))
+        rows.append(bytes(row))
+
+    def chunk(kind, body):
+        return (struct.pack(">I", len(body)) + kind + body
+                + struct.pack(">I", zlib.crc32(kind + body) & 0xFFFFFFFF))
+
+    png = (b"\x89PNG\r\n\x1a\n"
+           + chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0))
+           + chunk(b"IDAT", zlib.compress(b"".join(rows), 9))
+           + chunk(b"IEND", b""))
+    with open(path, "wb") as f:
+        f.write(png)

@@ -223,6 +223,7 @@ class Classic:
         self.launch = launch
         self.launch_state = None         # None, "hooked", "launched", "quit", "failed"
         self.launch_error = 0
+        self.app_icon = None             # the launched program's ICN#, once it runs
         self.menu_choice = None
         self.menu_choice_at = 0
         self.menu_return = None
@@ -535,6 +536,13 @@ class Classic:
 
     def op_launch_check(self, r):
         r.d[0] = 0
+        if self.launch_state == "launched" and self.app_icon is None \
+                and self.app_name != self.shell and toolbox.windows(self.m):
+            try:
+                self.app_icon = toolbox.app_icon(self) or b""
+            except BootError:
+                self.app_icon = b""
+            return
         if self.launch_state == "hooked":
             if self.launch.split(":")[0] in self.volumes():
                 err = self._prepare_launch()

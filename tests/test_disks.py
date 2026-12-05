@@ -174,6 +174,7 @@ class HyperCardTest(unittest.TestCase):
         self.assertFalse(mac.rom_disk)
         mac.run(classic.CLOCK_HZ * 20)                  # boot, then the Home stack
         self.assertEqual((mac.launch_state, mac.app_name), ("launched", "HyperCard"))
+        self.assertEqual(len(mac.app_icon), 256)        # its ICN#, for the GNOME shortcut
         titles = [t for _, t, _, _ in toolbox.menus(mac.m)]
         self.assertEqual(titles, ["\uf8ff", "File", "Edit", "Go", "Tools"])
         windows = len(toolbox.windows(mac.m))

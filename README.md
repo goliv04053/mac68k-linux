@@ -58,6 +58,10 @@ O que já existe:
   `MenuSelect`, desviado, responde o item na hora, sem abrir o menu. Um menu
   que o GNOME não sabe mostrar (a paleta Tools do HyperCard) leva ao
   Desktop do Mac, que continua no menu da janela.
+- **Atalhos no GNOME** (`mac68k/shortcut.py`): um programa do Mac entra
+  no menu de aplicativos como um programa do Linux, com o ícone dele (o
+  `ICN#` achado pelo `BNDL`/`FREF`, lido enquanto ele roda) e um id de
+  aplicativo próprio, para o GNOME agrupar as janelas dele.
 - **Leitor de ROM**: confere a soma de verificação da Apple e diz de que
   Mac é a ROM. Teste a sua com `python3 -m mac68k rom ARQUIVO`.
 - **Ponte de janelas** (`mac68k/rootless.py`): cada janela do Mac mora num
@@ -93,6 +97,13 @@ Pela linha de comando:
     python3 -m mac68k boot --disco sistema.img --disco hypercard.img
     python3 -m mac68k boot --disco sistema.img --disco hypercard.img \
         --abrir "HyperCard & Stacks:HyperCard"    # só o HyperCard, sem o Finder
+
+Para pôr o programa no menu de aplicativos do GNOME, use "Criar atalho no
+GNOME" no menu da janela enquanto ele está aberto, ou:
+
+    python3 -m mac68k atalho --disco sistema.img --disco hypercard.img \
+        --abrir "HyperCard & Stacks:HyperCard"
+    python3 -m mac68k atalho --abrir "HyperCard & Stacks:HyperCard" --remover
 
 Com o Mac ligado, dá também para arrastar uma imagem de disco para a
 janela: o disco aparece no Finder em um segundo. Imagens de disco da Apple

@@ -19,7 +19,7 @@ gi.require_version("Gsk", "4.0")
 gi.require_version("Graphene", "1.0")
 from gi.repository import Adw, Gdk, Gio, GLib, Graphene, Gsk, Gtk  # noqa: E402
 
-from . import classic, settings, toolbox  # noqa: E402
+from . import classic, settings, shortcut, toolbox  # noqa: E402
 from .disks import is_disk_image  # noqa: E402
 from .rom import RomError  # noqa: E402
 
@@ -137,8 +137,8 @@ class MacApp(Adw.Application):
     away. The ROM is never part of mac68k: it stays on the user's computer.
     """
 
-    def __init__(self, scale=2, rom=None, disks=(), launch=None):
-        super().__init__(application_id=APP_ID)
+    def __init__(self, scale=2, rom=None, disks=(), launch=None, app_id=None):
+        super().__init__(application_id=app_id or APP_ID)
         self.scale = scale
         self.disks = list(disks)
         self.launch = launch
@@ -180,11 +180,13 @@ class MacApp(Adw.Application):
 
         for name, cb in (("choose-rom", lambda *a: self._choose()),
                          ("forget-rom", lambda *a: self._forget()),
-                         ("about", lambda *a: self._about())):
+                         ("about", lambda *a: self._about()),
+                         ("create-shortcut", lambda *a: self._create_shortcut())):
             act = Gio.SimpleAction.new(name, None)
             act.connect("activate", cb)
             self.add_action(act)
         self.lookup_action("forget-rom").set_enabled(False)
+        self.lookup_action("create-shortcut").set_enabled(False)
 
         win.present()
         rom = self.forced_rom or settings.default_rom()
@@ -198,6 +200,9 @@ class MacApp(Adw.Application):
         roms.append("Trocar a ROM…", "app.choose-rom")
         roms.append("Esquecer a ROM", "app.forget-rom")
         menu.append_section(None, roms)
+        program = Gio.Menu()
+        program.append("Criar atalho no GNOME", "app.create-shortcut")
+        menu.append_section(None, program)
         about = Gio.Menu()
         about.append("Sobre o mac68k", "app.about")
         menu.append_section(None, about)
@@ -255,6 +260,18 @@ class MacApp(Adw.Application):
                 sub.append("Usar no Desktop do Mac", "app.show-desktop")
             model.append_submenu(app_name if title == "\uf8ff" else title, sub)
         self.menubar.set_menu_model(model)
+
+    def _create_shortcut(self):
+        mac = self.mac
+        if mac is None or not self.launch:
+            return
+        name = self.launch.rpartition(":")[2]
+        try:
+            shortcut.create(name, self.disks, self.launch, mac.app_icon)
+        except OSError as e:
+            self._toast("Não deu para criar o atalho: %s" % e.strerror)
+            return
+        self._toast("Pronto: %s está no menu de aplicativos do GNOME" % name)
 
     def _choose_menu(self, menu_id, item):
         if self.mac is not None:
@@ -433,6 +450,8 @@ class MacApp(Adw.Application):
             # the program has had 1.5 s to draw: show it, its menus in GNOME
             self.launched_tick = None
             self.lookup_action("show-desktop").change_state(GLib.Variant.new_boolean(False))
+        if self.launch and mac.app_icon is not None:
+            self.lookup_action("create-shortcut").set_enabled(mac.launch_state == "launched")
         if self.menubar.get_visible() and self.ticks % 30 < n:
             self._refresh_menus()
         base = mac.screen_base
@@ -445,10 +464,13 @@ class MacApp(Adw.Application):
         return True
 
 
-def run_app(scale=2, rom=None, disks=(), launch=None):
+def run_app(scale=2, rom=None, disks=(), launch=None, app_id=None):
     """Opens mac68k: with `rom` (a Rom), boots it this time only; without,
     boots the default ROM or asks for one. `disks` are disk image files to
     insert (a startup disk among them boots instead of the ROM's System).
     `launch` ("Disk:Folder:App") opens that program without the Finder, and
     the app ends when the program quits."""
-    return MacApp(scale, rom, disks, launch).run([sys.argv[0]])
+    # on X11 GNOME matches windows to the .desktop file by WM_CLASS, which
+    # GTK takes from the program name; on Wayland by the application id
+    GLib.set_prgname(app_id or APP_ID)
+    return MacApp(scale, rom, disks, launch, app_id).run([sys.argv[0]])
