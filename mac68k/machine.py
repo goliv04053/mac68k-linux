@@ -57,6 +57,8 @@ def library():
         lib.mac_stop_pc.restype = ctypes.c_uint
         lib.mac_stop_op.restype = ctypes.c_uint
         lib.mac_icount.restype = ctypes.c_ulonglong
+        lib.mac_cycles.restype = ctypes.c_ulonglong
+        lib.mac_set_readonly.argtypes = [ctypes.c_uint, ctypes.c_uint, ctypes.c_int]
         lib.m68k_get_reg.restype = ctypes.c_uint
         lib.m68k_get_reg.argtypes = [ctypes.c_void_p, ctypes.c_int]
         lib.m68k_set_reg.argtypes = [ctypes.c_int, ctypes.c_uint]
@@ -80,19 +82,24 @@ class Machine:
     its state in globals), which matches the plan: one Mac application,
     one machine, one Linux process."""
 
-    def __init__(self, cpu=CPU_68000):
+    def __init__(self, cpu=CPU_68000, stubs=True):
         self.lib = library()
         self.cpu = cpu
         self.lib.mac_init(cpu)
         self.mem = (ctypes.c_ubyte * MEM_SIZE).from_address(self.lib.mac_mem())
         self.mv = memoryview(self.mem).cast("B")
+        self.rom = None
+        if not stubs:
+            # a Mac that boots its own ROM: the ROM sets up the vectors and
+            # low memory; nothing of ours lives there
+            self.lib.mac_set_stubs(0, 0)
+            return
         self.lib.mac_set_stubs(STUB_LO, STUB_HI)
         for a in range(STUB_LO, STUB_HI, 2):
             self.w16(a, 0x4E71)                     # NOP
         for v in range(2, 64):
             self.w32(v * 4, FAULT_STUB)
         self.w32(10 * 4, ALINE_STUB)                # A-line: Toolbox and OS traps
-        self.rom = None
 
     # -- ROM ----------------------------------------------------------------------------------
     def load_rom(self, rom):
@@ -101,6 +108,19 @@ class Machine:
         self.mv[ROM_BASE:ROM_BASE + len(data)] = data
         self.lib.mac_set_rom(ROM_BASE, ROM_BASE + len(data))
         self.rom = rom
+
+    def set_readonly(self, lo, hi, on=True):
+        """Makes the 64 KB banks in [lo, hi) read-only for the CPU (writes vanish)."""
+        self.lib.mac_set_readonly(lo, hi, 1 if on else 0)
+
+    @property
+    def cycles(self):
+        """CPU cycles run so far: the machine's clock."""
+        return self.lib.mac_cycles()
+
+    def irq(self, level):
+        """One interrupt request at `level` (autovectored)."""
+        self.lib.mac_irq(level)
 
     # -- registers ----------------------------------------------------------------------------
     def reg(self, n):
@@ -128,6 +148,14 @@ class Machine:
     @sp.setter
     def sp(self, v):
         self.set_reg(A0 + 7, v)
+
+    @property
+    def sr(self):
+        return self.reg(SR)
+
+    @sr.setter
+    def sr(self, v):
+        self.set_reg(SR, v)
 
     @property
     def pc(self):

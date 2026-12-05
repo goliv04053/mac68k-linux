@@ -108,8 +108,8 @@
  * auto-clear when the interrupt is serviced.
  */
 #ifndef M68K_EMULATE_INT_ACK
-#define M68K_EMULATE_INT_ACK        M68K_OPT_OFF
-#define M68K_INT_ACK_CALLBACK(A)    your_int_ack_handler_function(A)
+#define M68K_EMULATE_INT_ACK        M68K_OPT_SPECIFY_HANDLER
+#define M68K_INT_ACK_CALLBACK(A)    mac_int_ack(A)
 #endif
 
 

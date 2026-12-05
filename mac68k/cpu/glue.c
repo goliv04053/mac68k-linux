@@ -25,10 +25,10 @@
 static unsigned char *mem;
 static unsigned char dirty[NPAGES];
 static unsigned int stub_lo, stub_hi;
-static unsigned int rom_lo, rom_hi;       /* writes here are ignored */
+static unsigned char readonly[256];       /* per 64 KB bank: writes there are ignored */
 static unsigned int stop_pc, stop_op;
 static int stopped;                       /* 0 budget, 1 stub, 2 EMUL_OP */
-static unsigned long long icount;
+static unsigned long long icount, total_cycles;
 static unsigned int history[1024];
 
 unsigned char *mac_mem(void) { return mem; }
@@ -42,13 +42,22 @@ int mac_init(int cpu_type)
     }
     memset(mem, 0, MEM_SIZE);
     memset(dirty, 0, sizeof dirty);
-    rom_lo = rom_hi = 0;
+    memset(readonly, 0, sizeof readonly);
     m68k_set_cpu_type(cpu_type);
     return 0;
 }
 
 void mac_set_stubs(unsigned int lo, unsigned int hi) { stub_lo = lo; stub_hi = hi; }
-void mac_set_rom(unsigned int lo, unsigned int hi) { rom_lo = lo; rom_hi = hi; }
+/* Makes [lo, hi) (64 KB banks) read-only, or writable again. The ROM is
+ * read-only; so is every bank where a real Mac has nothing or hardware:
+ * memory there stays zero, so reads give 0 and writes vanish, which is
+ * what Basilisk II's dummy bank does. */
+void mac_set_readonly(unsigned int lo, unsigned int hi, int on)
+{
+    for (unsigned int b = ADDR(lo) >> 16; b < 256 && (b << 16) < hi; b++)
+        readonly[b] = on;
+}
+void mac_set_rom(unsigned int lo, unsigned int hi) { mac_set_readonly(lo, hi, 1); }
 
 void mac_instr_hook(unsigned int pc)
 {
@@ -79,15 +88,24 @@ int mac_illg(int opcode)
 int mac_run(int cycles)
 {
     stopped = 0;
-    m68k_execute(cycles);
+    total_cycles += m68k_execute(cycles);
     return stopped;
 }
 
 unsigned int mac_stop_pc(void) { return stop_pc; }
 unsigned int mac_stop_op(void) { return stop_op; }
 unsigned long long mac_icount(void) { return icount; }
+unsigned long long mac_cycles(void) { return total_cycles; }
 
+/* An interrupt request at `level`; it is dropped when the CPU takes it
+ * (autovector), so each call is one interrupt, like Basilisk II's. */
 void mac_irq(int level) { m68k_set_irq(level); }
+int mac_int_ack(int level)
+{
+    (void)level;
+    m68k_set_irq(0);
+    return M68K_INT_ACK_AUTOVECTOR;
+}
 
 void mac_history(unsigned int *out)
 {
@@ -129,7 +147,7 @@ unsigned int m68k_read_memory_32(unsigned int a)
 static inline void wr8(unsigned int a, unsigned int v)
 {
     a = ADDR(a);
-    if (a >= rom_lo && a < rom_hi) return;
+    if (readonly[a >> 16]) return;
     mem[a] = v;
     dirty[a >> PAGE_SHIFT] = 1;
 }

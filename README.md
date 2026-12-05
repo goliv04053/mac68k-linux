@@ -13,54 +13,68 @@ vem junto.
 O estudo de viabilidade e a arquitetura estão em
 [docs/estudo-de-viabilidade.md](docs/estudo-de-viabilidade.md).
 
-![Duas janelas de um programa 68k no Linux](docs/prototipo.png)
+![Duas janelas de um programa 68k de teste no Linux](docs/prototipo.png)
 
-## Estado: protótipo da ponte de janelas
+## Estado: a ROM do Mac Classic dá boot
 
-Ainda não roda programas do Mac de verdade. O que já existe:
+Com a ROM do Mac Classic, o mac68k já liga um Mac de verdade: o System
+6.0.3 que vem dentro da própria ROM chega ao Finder em poucos segundos,
+com o desktop inteiro numa janela do GNOME. Mouse e teclado funcionam
+(Ctrl é a tecla Command, Alt é a Option). As janelas separadas, uma por
+janela do Mac, são o passo seguinte.
 
-- **CPU**: o Musashi (68000) com memória de 16 MB no mapa do Mac Classic,
-  área de ROM só de leitura, registro de páginas escritas (para só
-  redesenhar o que mudou) e os opcodes `EMUL_OP` (0x71xx) que os patches
-  de ROM vão usar, como no Basilisk II.
+O que já existe:
+
+- **CPU**: o Musashi (68000) com memória de 16 MB no mapa do Mac Classic:
+  4 MB de RAM, a ROM só de leitura em 0x400000 e o resto vazio (onde o
+  Mac tem os chips de E/S). Os opcodes `EMUL_OP` (0x71xx) param a CPU
+  onde o Mac tocaria o hardware, como no Basilisk II.
+- **Boot da ROM** (`mac68k/classic.py`): os patches do Basilisk II para a
+  ROM do Classic, portados para Python, e as respostas a cada parada:
+  relógio e PRAM, Time Manager, interrupção de 60 Hz, ADB (mouse e
+  teclado), drivers de disco e de série vazios, e os patches nos recursos
+  do System que trocariam essas partes (`mac68k/rsrcpatch.py`). O tempo do
+  Mac é o relógio da CPU emulada, então um boot é sempre igual.
 - **Leitor de ROM**: confere a soma de verificação da Apple e diz de que
   Mac é a ROM. Teste a sua com `python3 -m mac68k rom ARQUIVO`.
 - **Ponte de janelas** (`mac68k/rootless.py`): cada janela do Mac mora num
   "lote" próprio do espaço de coordenadas e desenha num bitmap só dela,
-  mostrado numa janela GTK. Cliques, Ctrl (Command) + teclas, o botão de
-  fechar e a troca de foco voltam para o programa como eventos do Mac.
-- **Programa de teste** (`tests/demo/demo.s`): um aplicativo de Mac
-  mínimo, escrito para este projeto, que abre duas janelas, desenha e
-  responde a cliques. Enquanto não há ROM, os poucos traps que ele chama
-  são atendidos por um Toolbox de teste em Python (`mac68k/qdtest.py`),
-  com a mesma memória que um Mac usa. Com a ROM, esse módulo sai e a
-  ponte continua igual.
+  mostrado numa janela GTK. Por enquanto funciona com o programa de teste
+  (`tests/demo/demo.s`) e um Toolbox de teste em Python
+  (`mac68k/qdtest.py`); o próximo passo é ligá-la ao Window Manager da ROM.
 
-## Rodar o protótipo
+## Rodar
 
 No Fedora:
 
     sudo dnf install python3-gobject gtk4 libadwaita gcc
     sh mac68k/cpu/build.sh
+
+Com a ROM do Mac Classic (512 KB) que você tem:
+
+    python3 -m mac68k boot classic.rom
+
+`--escala 1` mostra os pixels do Mac no tamanho original.
+`--png tela.png` não abre janela: roda 15 segundos de Mac e salva a tela.
+
+O protótipo das janelas separadas, com o programa de teste:
+
     python3 -m mac68k demo
 
-Clique numa janela de trás para trazê-la para a frente, clique na da
-frente para pintar um quadrado, feche as janelas ou use Ctrl+Q.
-`--escala 1` mostra os pixels do Mac no tamanho original.
+Testes, sem interface gráfica (os de boot só rodam com a ROM):
 
-Testes, sem interface gráfica:
-
-    python3 -m unittest discover -s tests
+    MAC68K_ROM=classic.rom python3 -m unittest discover -s tests
 
 Para remontar o programa de teste: `sudo dnf install binutils-m68k-linux-gnu`
 e `sh tests/demo/build.sh`.
 
 ## Próximos passos
 
-1. Boot da ROM do Mac Classic, com os patches do Basilisk II portados para
-   Python, até o System 6.0.3 que vem dentro dela.
-2. Janelas separadas sobre o Window Manager da ROM, menus na barra de
-   título.
+1. Janelas separadas sobre o Window Manager da ROM, cada uma com a
+   barra de título do libadwaita, e menus do programa no GNOME. Uma
+   extensão opcional do GNOME Shell para posicionar paletas ao lado do
+   documento.
+2. Abrir um programa direto, sem passar pelo Finder.
 3. Arquivos: uma pasta do Linux como volume do Mac, imagens HFS.
 4. Teclado completo, área de transferência, cursor e som.
 5. App com tela de início, um atalho no menu de aplicativos para cada

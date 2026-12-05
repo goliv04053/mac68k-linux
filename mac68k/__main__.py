@@ -2,6 +2,8 @@
 
 Uso:
     python3 -m mac68k rom ARQUIVO...     diz qual Mac é a ROM e se está inteira
+    python3 -m mac68k boot ROM            liga um Mac Classic com a ROM, a tela inteira numa janela
+    python3 -m mac68k boot ROM --png F    sem janela: roda alguns segundos e salva a tela em F
     python3 -m mac68k demo [--escala N]  protótipo: o programa de teste em janelas GTK
 """
 
@@ -18,6 +20,11 @@ def main(argv=None):
     sub = p.add_subparsers(dest="cmd")
     r = sub.add_parser("rom", help="identifica arquivos de ROM")
     r.add_argument("arquivos", nargs="+")
+    b = sub.add_parser("boot", help="liga um Mac Classic com a ROM do usuário")
+    b.add_argument("rom")
+    b.add_argument("--escala", type=int, default=2, help="pixels do Linux por pixel do Mac (padrão 2)")
+    b.add_argument("--png", help="não abre janela: salva a tela neste arquivo PNG")
+    b.add_argument("--segundos", type=float, default=15, help="com --png: segundos de Mac a rodar (padrão 15)")
     d = sub.add_parser("demo", help="roda o programa de teste do protótipo")
     d.add_argument("--escala", type=int, default=2, help="pixels do Linux por pixel do Mac (padrão 2)")
     d.add_argument("--programa", default=DEMO, help="código 68000 puro, carregado em 0x10000")
@@ -34,6 +41,24 @@ def main(argv=None):
                 print("  " + str(e))
                 status = 1
         return status
+    if a.cmd == "boot":
+        from .rom import Rom, RomError
+        try:
+            r = Rom.load(a.rom)
+        except (OSError, RomError) as e:
+            print("mac68k: %s" % e, file=sys.stderr)
+            return 1
+        if not r.supported:
+            print("mac68k: %s" % r.describe().replace("\n", "; "), file=sys.stderr)
+            return 1
+        if a.png:
+            from . import classic
+            mac = classic.Classic(r)
+            mac.run(int(classic.CLOCK_HZ * a.segundos))
+            mac.screen_png(a.png, max(1, a.escala))
+            return 0
+        from .screenui import run_rom
+        return run_rom(r, max(1, a.escala))
     if a.cmd == "demo":
         from .gtkui import run_program
         with open(a.programa, "rb") as f:
