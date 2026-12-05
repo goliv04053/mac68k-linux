@@ -90,6 +90,7 @@ class Drive:
         self.status = 0                # DrvSts address in the Mac
         self.to_mount = False
         self.added = False             # in the drive queue
+        self.on_write = None           # called after each write from the Mac
 
     def read(self, pos, length):
         self.f.seek(self.start + pos)
@@ -235,6 +236,8 @@ class DiskDriver:
             if not d.writable:
                 return wPrErr
             d.write(pos, m.rbytes(buf, length))
+            if d.on_write:
+                d.on_write()
         m.w32(pb + ioActCount, length)
         m.w32(dce + dCtlPosition, (m.r32(dce + dCtlPosition) + length) & 0xFFFFFFFF)
         return noErr

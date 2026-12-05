@@ -58,9 +58,10 @@ def _escape(value):
     return value.replace("\\", "\\\\").replace("\n", " ").replace("\r", " ")
 
 
-def create(name, disks, launch, icon=None, python=None):
+def create(name, disks, launch, icon=None, python=None, folders=()):
     """Writes the shortcut and returns the .desktop file's path. `disks` are
-    image files, `launch` the Mac path of the program, `icon` its ICN#."""
+    image files, `folders` Linux folders inserted as disks, `launch` the Mac
+    path of the program, `icon` its ICN#."""
     aid = app_id(name)
     icon_name = "computer-symbolic"
     if icon and len(icon) >= 256:
@@ -71,6 +72,8 @@ def create(name, disks, launch, icon=None, python=None):
     args = ["env", "PYTHONPATH=" + PACKAGE_ROOT, python or sys.executable, "-m", "mac68k", "boot"]
     for d in disks:
         args += ["--disco", os.path.abspath(d)]
+    for d in folders:
+        args += ["--pasta", os.path.abspath(d)]
     args += ["--abrir", launch, "--id", slug(name)]
     text = "\n".join([
         "[Desktop Entry]",

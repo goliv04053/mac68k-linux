@@ -202,11 +202,13 @@ class Classic:
     EMUL_OPs. `disks` are disk image files, one drive each (`disk_mode`:
     see disks.Drive). `rom_disk` boots the System 6.0.3 inside the Classic's
     ROM; by default it does unless one of the disks is a startup disk.
-    `launch` is the full Mac path of an application ("Disk:Folder:App"):
+    `folders` are Linux folders, each a disk whose changes go back to the
+    folder (hfsfolder.py). `launch` is the full Mac path of an application ("Disk:Folder:App"):
     it is opened as soon as its disk is mounted, and `app_quit` turns True
     when it quits."""
 
-    def __init__(self, rom, rom_disk=None, clock=None, disks=(), disk_mode="cow", launch=None):
+    def __init__(self, rom, rom_disk=None, clock=None, disks=(), disk_mode="cow", launch=None,
+                 folders=()):
         if rom.family != "classic" or not rom.intact:
             raise BootError("esta ROM não é de um Mac SE/Classic intacto")
         self.rom = rom
@@ -214,6 +216,9 @@ class Classic:
         data, self.ofs = patch_rom(rom.data)
         # disk images, served by the .Disk driver (disks.py)
         self.drives = [Drive(p, disk_mode) for p in disks]
+        self.folders = []                # Linux folders as disks (hfsfolder.py)
+        for path in folders:
+            self.drives.append(self._folder_drive(path))
         self.disk = DiskDriver(self, self.drives)
         if rom_disk is None:                # the ROM's System unless a disk has one
             rom_disk = not any(d.bootable for d in self.drives)
@@ -642,6 +647,25 @@ class Classic:
     def app_quit(self):
         return self.launch_state == "quit"
 
+    def _folder_drive(self, path):
+        from .hfsfolder import FolderDisk
+        fd = FolderDisk(path)
+        self.folders.append(fd)
+        d = Drive(fd.image, "rw")
+        d.on_write = lambda: fd.wrote(self.m.cycles / CLOCK_HZ)
+        return d
+
+    def insert_folder(self, path):
+        """Inserts a Linux folder as a disk while the Mac runs."""
+        return self.disk.insert(self._folder_drive(path))
+
+    def sync_folders(self):
+        """Writes what the Mac changed on folder disks back to the folders
+        now (when the Mac is about to be switched off)."""
+        for fd in self.folders:
+            if fd.dirty:
+                fd.sync()
+
     def insert_disk(self, path, mode="cow"):
         """Inserts a disk image while the Mac runs (False: no free drive or
         the .Disk driver is not open yet)."""
@@ -883,6 +907,9 @@ class Classic:
                     if self.launch and self.launch_state is None:
                         self._hook_launch()
                     self._check_quit()
+                    now = self.m.cycles / CLOCK_HZ
+                    for fd in self.folders:
+                        fd.maybe_sync(now)
                 r.d[0] = 1           # the ROM's handler then runs the VBL tasks
         if self.pending_adb and self.started:
             self.pending_adb = False
