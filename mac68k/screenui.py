@@ -19,7 +19,7 @@ gi.require_version("Gsk", "4.0")
 gi.require_version("Graphene", "1.0")
 from gi.repository import Adw, Gdk, Gio, GLib, Graphene, Gsk, Gtk  # noqa: E402
 
-from . import classic, settings  # noqa: E402
+from . import classic, settings, shortcut, toolbox  # noqa: E402
 from .disks import is_disk_image  # noqa: E402
 from .rom import RomError  # noqa: E402
 
@@ -65,6 +65,7 @@ class ScreenView(Gtk.Widget):
         super().__init__()
         self.mac, self.scale = mac, scale
         self.texture = None
+        self.top = 0                    # Mac rows hidden at the top (the menu bar)
         self.set_size_request(classic.SCREEN_W * scale, classic.SCREEN_H * scale)
         self.set_focusable(True)
         self.set_cursor(Gdk.Cursor.new_from_name("none", None))
@@ -80,17 +81,25 @@ class ScreenView(Gtk.Widget):
         keys.connect("key-released", self._key, False)
         self.add_controller(keys)
 
+    def set_top(self, rows):
+        """Hides the top `rows` of the Mac screen (the Mac's menu bar, when
+        the program's menus are in GNOME's menu bar)."""
+        self.top = rows
+        self.set_size_request(classic.SCREEN_W * self.scale, (classic.SCREEN_H - rows) * self.scale)
+        self.queue_resize()
+
     def _origin(self):
+        """Where the Mac's (0, 0) is in the widget."""
         s = self.scale
         return ((self.get_width() - classic.SCREEN_W * s) // 2,
-                (self.get_height() - classic.SCREEN_H * s) // 2)
+                (self.get_height() - (classic.SCREEN_H - self.top) * s) // 2 - self.top * s)
 
     def _move(self, x, y):
         ox, oy = self._origin()
         h = int((x - ox) // self.scale)
         v = int((y - oy) // self.scale)
         h = max(0, min(classic.SCREEN_W - 1, h))
-        v = max(0, min(classic.SCREEN_H - 1, v))
+        v = max(self.top, min(classic.SCREEN_H - 1, v))
         self.mac.move_mouse(h, v)
 
     def _button(self, x, y, down):
@@ -114,8 +123,11 @@ class ScreenView(Gtk.Widget):
             return
         s = self.scale
         ox, oy = self._origin()
+        snap.push_clip(Graphene.Rect().init(ox, oy + self.top * s, classic.SCREEN_W * s,
+                                            (classic.SCREEN_H - self.top) * s))
         rect = Graphene.Rect().init(ox, oy, classic.SCREEN_W * s, classic.SCREEN_H * s)
         snap.append_scaled_texture(self.texture, Gsk.ScalingFilter.NEAREST, rect)
+        snap.pop()
 
 
 class MacApp(Adw.Application):
@@ -125,8 +137,8 @@ class MacApp(Adw.Application):
     away. The ROM is never part of mac68k: it stays on the user's computer.
     """
 
-    def __init__(self, scale=2, rom=None, disks=(), launch=None):
-        super().__init__(application_id=APP_ID)
+    def __init__(self, scale=2, rom=None, disks=(), launch=None, app_id=None):
+        super().__init__(application_id=app_id or APP_ID)
         self.scale = scale
         self.disks = list(disks)
         self.launch = launch
@@ -149,8 +161,15 @@ class MacApp(Adw.Application):
         self.stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE)
         self.stack.add_named(self._welcome(), "welcome")
         self.toasts = Adw.ToastOverlay(child=self.stack)
+        # the running program's menus, read from the Mac (app view only)
+        self.menubar = Gtk.PopoverMenuBar.new_from_model(None)
+        self.menubar.set_visible(False)
+        self.mac_actions = Gio.SimpleActionGroup()
+        win.insert_action_group("mac", self.mac_actions)
+        self.menu_key = None
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         box.append(header)
+        box.append(self.menubar)
         box.append(self.toasts)
         self.toasts.set_vexpand(True)
         win.set_content(box)
@@ -161,11 +180,13 @@ class MacApp(Adw.Application):
 
         for name, cb in (("choose-rom", lambda *a: self._choose()),
                          ("forget-rom", lambda *a: self._forget()),
-                         ("about", lambda *a: self._about())):
+                         ("about", lambda *a: self._about()),
+                         ("create-shortcut", lambda *a: self._create_shortcut())):
             act = Gio.SimpleAction.new(name, None)
             act.connect("activate", cb)
             self.add_action(act)
         self.lookup_action("forget-rom").set_enabled(False)
+        self.lookup_action("create-shortcut").set_enabled(False)
 
         win.present()
         rom = self.forced_rom or settings.default_rom()
@@ -179,13 +200,83 @@ class MacApp(Adw.Application):
         roms.append("Trocar a ROM…", "app.choose-rom")
         roms.append("Esquecer a ROM", "app.forget-rom")
         menu.append_section(None, roms)
+        program = Gio.Menu()
+        program.append("Criar atalho no GNOME", "app.create-shortcut")
+        menu.append_section(None, program)
         about = Gio.Menu()
         about.append("Sobre o mac68k", "app.about")
         menu.append_section(None, about)
-        act = Gio.SimpleAction.new("show-desktop", None)
-        act.connect("activate", lambda *a: self.stack.get_child_by_name("mac") and self.stack.set_visible_child_name("mac"))
+        act = Gio.SimpleAction.new_stateful("show-desktop", None, GLib.Variant.new_boolean(True))
+        act.connect("change-state", self._show_desktop)
         self.add_action(act)
         return Gtk.MenuButton(icon_name="open-menu-symbolic", menu_model=menu, tooltip_text="Menu principal")
+
+    def _show_desktop(self, act, value):
+        """The whole Mac screen with its own menu bar, or (with --abrir)
+        just the program, its menus in GNOME's menu bar."""
+        act.set_state(value)
+        desktop = value.get_boolean()
+        if self.stack.get_child_by_name("mac"):
+            self.stack.set_visible_child_name("mac")
+            self.view.set_top(0 if desktop or self.mac is None else self.mac.m.r16(toolbox.MBarHeight))
+        self.menubar.set_visible(not desktop)
+        self.menu_key = None
+
+    def _refresh_menus(self):
+        """Rebuilds GNOME's menu bar when the program's menus changed."""
+        menus = toolbox.menus(self.mac.m)
+        if menus == self.menu_key:
+            return
+        self.menu_key = menus
+        app_name = self.launch.rpartition(":")[2] if self.launch else "Mac"
+        model = Gio.Menu()
+        for menu_id, title, on, items in menus:
+            sub = Gio.Menu()
+            section = Gio.Menu()
+            for index, item in enumerate(items, 1):
+                if item is None:
+                    if section.get_n_items():
+                        sub.append_section(None, section)
+                    section = Gio.Menu()
+                    continue
+                text, enabled, key, checked = item
+                name = "i%d_%d" % (menu_id & 0xFFFF, index)
+                act = self.mac_actions.lookup_action(name)
+                if act is None:
+                    act = Gio.SimpleAction.new(name, None)
+                    act.connect("activate", lambda a, p, mi=menu_id, it=index: self._choose_menu(mi, it))
+                    self.mac_actions.add_action(act)
+                act.set_enabled(enabled and on)
+                entry = Gio.MenuItem.new(("✓ " if checked else "") + text, "mac." + name)
+                if key:
+                    keyval = Gdk.unicode_to_keyval(ord(key.lower()))
+                    entry.set_attribute_value("accel", GLib.Variant.new_string(
+                        "<Control>" + (Gdk.keyval_name(keyval) or key)))
+                section.append_item(entry)
+            if section.get_n_items():
+                sub.append_section(None, section)
+            if not items:
+                # a palette or other menu GNOME can't show: use it on the Mac
+                sub.append("Usar no Desktop do Mac", "app.show-desktop")
+            model.append_submenu(app_name if title == "\uf8ff" else title, sub)
+        self.menubar.set_menu_model(model)
+
+    def _create_shortcut(self):
+        mac = self.mac
+        if mac is None or not self.launch:
+            return
+        name = self.launch.rpartition(":")[2]
+        try:
+            shortcut.create(name, self.disks, self.launch, mac.app_icon)
+        except OSError as e:
+            self._toast("Não deu para criar o atalho: %s" % e.strerror)
+            return
+        self._toast("Pronto: %s está no menu de aplicativos do GNOME" % name)
+
+    def _choose_menu(self, menu_id, item):
+        if self.mac is not None:
+            self.mac.choose_menu(menu_id, item)
+        self.view.grab_focus()
 
     def _welcome(self):
         page = Adw.StatusPage(
@@ -291,7 +382,20 @@ class MacApp(Adw.Application):
         self.view.set_vexpand(True)
         self.view.set_hexpand(True)
         self.stack.add_named(self.view, "mac")
-        self.stack.set_visible_child_name("mac")
+        if self.launch:
+            # until the program is up, a GNOME "opening" page, not the Finder
+            old = self.stack.get_child_by_name("opening")
+            if old is not None:
+                self.stack.remove(old)
+            name = self.launch.rpartition(":")[2]
+            page = Adw.StatusPage(title="Abrindo %s…" % name, description="Ligando o Mac")
+            spinner = Gtk.Spinner(spinning=True, halign=Gtk.Align.CENTER)
+            spinner.set_size_request(32, 32)
+            page.set_child(spinner)
+            self.stack.add_named(page, "opening")
+            self.stack.set_visible_child_name("opening")
+        else:
+            self.stack.set_visible_child_name("mac")
         self.model = rom.model or rom.family_name or "Mac"
         self.title.set_title(self.model)
         self.title.set_subtitle("Desktop do Mac")
@@ -299,6 +403,9 @@ class MacApp(Adw.Application):
             self.title.set_title(self.launch.rpartition(":")[2])
             self.title.set_subtitle("Abrindo…")
         self.launch_state = None
+        self.launched_tick = None
+        self.lookup_action("show-desktop").set_state(GLib.Variant.new_boolean(True))
+        self.menubar.set_visible(False)
         self.lookup_action("forget-rom").set_enabled(self.forced_rom is None)
         self.view.grab_focus()
         self.start = time.monotonic()
@@ -329,14 +436,24 @@ class MacApp(Adw.Application):
             self.launch_state = mac.launch_state
             if mac.launch_state == "launched":
                 self.title.set_subtitle(self.model)
+                self.launched_tick = self.ticks
             elif mac.launch_state == "failed":
                 self._toast("Não deu para abrir %s (erro %d do Mac)" % (self.launch, mac.launch_error))
+                self.stack.set_visible_child_name("mac")
                 self.title.set_subtitle("Desktop do Mac")
             elif mac.launch_state == "quit":
                 # the program was the point of this window: it closes with it
                 self._stop()
                 self.quit()
                 return False
+        if self.launched_tick is not None and self.ticks - self.launched_tick > 90:
+            # the program has had 1.5 s to draw: show it, its menus in GNOME
+            self.launched_tick = None
+            self.lookup_action("show-desktop").change_state(GLib.Variant.new_boolean(False))
+        if self.launch and mac.app_icon is not None:
+            self.lookup_action("create-shortcut").set_enabled(mac.launch_state == "launched")
+        if self.menubar.get_visible() and self.ticks % 30 < n:
+            self._refresh_menus()
         base = mac.screen_base
         if 0 < base < classic.RAM_SIZE:
             lo = base & ~0xFFF
@@ -347,10 +464,13 @@ class MacApp(Adw.Application):
         return True
 
 
-def run_app(scale=2, rom=None, disks=(), launch=None):
+def run_app(scale=2, rom=None, disks=(), launch=None, app_id=None):
     """Opens mac68k: with `rom` (a Rom), boots it this time only; without,
     boots the default ROM or asks for one. `disks` are disk image files to
     insert (a startup disk among them boots instead of the ROM's System).
     `launch` ("Disk:Folder:App") opens that program without the Finder, and
     the app ends when the program quits."""
-    return MacApp(scale, rom, disks, launch).run([sys.argv[0]])
+    # on X11 GNOME matches windows to the .desktop file by WM_CLASS, which
+    # GTK takes from the program name; on Wayland by the application id
+    GLib.set_prgname(app_id or APP_ID)
+    return MacApp(scale, rom, disks, launch, app_id).run([sys.argv[0]])
