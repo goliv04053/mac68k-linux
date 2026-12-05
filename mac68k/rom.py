@@ -48,9 +48,9 @@ class RomError(Exception):
     pass
 
 
-def checksum(data):
+def checksum(data, end=None):
     """Apple's ROM checksum: the 16-bit words after the first four bytes, summed."""
-    body = data[4:]
+    body = data[4:end]
     if len(body) % 2:
         body += b"\0"
     words = struct.unpack(">%dH" % (len(body) // 2), body)
@@ -64,8 +64,11 @@ class Rom:
         self.data = bytes(data)
         self.path = path
         self.stored = struct.unpack(">I", data[:4])[0]
-        self.computed = checksum(data)
         self.version = struct.unpack(">H", data[8:10])[0]
+        # The Mac Classic's ROM is the SE's 256 KB plus a 256 KB ROM disk
+        # (System 6.0.3) that the checksum doesn't cover.
+        end = 256 << 10 if self.version == 0x0276 and len(data) == 512 << 10 else None
+        self.computed = checksum(data, end)
         self.family, self.family_name = FAMILIES.get(self.version, (None, None))
 
     @classmethod

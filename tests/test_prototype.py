@@ -111,7 +111,8 @@ class RomTest(unittest.TestCase):
         data[8:10] = struct.pack(">H", version)
         for i in range(16, size, 97):
             data[i] = i & 0xFF
-        data[0:4] = struct.pack(">I", rom.checksum(data))
+        end = 256 << 10 if version == 0x0276 else None
+        data[0:4] = struct.pack(">I", rom.checksum(data, end))
         if damage:
             data[1000] ^= 1
         return rom.Rom(bytes(data))
@@ -121,6 +122,12 @@ class RomTest(unittest.TestCase):
         self.assertTrue(r.intact)
         self.assertEqual(r.family, "classic")
         self.assertTrue(r.supported)
+
+    def test_classic_rom_disk_is_outside_the_checksum(self):
+        data = bytearray(self.make(0x0276, 256 << 10).data) + bytes(range(256)) * 1024
+        r = rom.Rom(bytes(data))
+        self.assertEqual(len(r.data), 512 << 10)
+        self.assertTrue(r.intact)
 
     def test_damaged_file_is_refused(self):
         r = self.make(0x0276, damage=True)
