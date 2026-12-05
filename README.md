@@ -10,8 +10,8 @@ emulado sem hardware e troca só as bordas: tela, eventos, teclado e mouse,
 arquivos, som e área de transferência. Nenhuma ROM ou software da Apple
 vem junto.
 
-O estudo de viabilidade e a arquitetura estão no documento
-[Camada de compatibilidade Mac 68k para Linux](https://claude.ai/artifact/BGSEDWT545i9jj7YGM93et).
+O estudo de viabilidade e a arquitetura estão em
+[docs/estudo-de-viabilidade.md](docs/estudo-de-viabilidade.md).
 
 ![Duas janelas de um programa 68k no Linux](docs/prototipo.png)
 
