@@ -21,9 +21,10 @@ Com a ROM do Mac Classic, o mac68k já liga um Mac de verdade: o System
 6.0.3 que vem dentro da própria ROM chega ao Finder em poucos segundos,
 com o desktop inteiro numa janela do GNOME. Mouse e teclado funcionam
 (Ctrl é a tecla Command, Alt é a Option). Imagens de disco (disquetes e
-HDs) entram como drives: com um disco de sistema do System 6.0.5 ou 6.0.7,
-o HyperCard 1.2.5 abre e mostra o Home. As janelas separadas, uma por
-janela do Mac, são o passo seguinte.
+HDs) entram como drives, e um programa pode abrir direto, sem o Finder:
+com o disco de sistema do System 6.0.7, o HyperCard 1.2.5 abre sozinho na
+janela, que fecha quando ele fecha. As janelas separadas, uma por janela do
+Mac, são o passo seguinte.
 
 O que já existe:
 
@@ -43,6 +44,12 @@ O que já existe:
   ficam só na memória e o arquivo não muda. Um disco de sistema dá boot no
   lugar do System da ROM; os outros são montados depois do boot, como um
   disquete inserido.
+- **Abrir um programa sem o Finder** (`--abrir`): quando o Finder sobe, o
+  mac68k desvia o `SystemTask` por um trecho de código seu; assim que o
+  disco do programa está montado, a pasta dele vira a pasta padrão (como o
+  Finder faz) e o `_Launch` abre o programa. Antes o mac68k confere no
+  File Manager que o programa existe, porque um `_Launch` que falha trava o
+  Mac num alerta. Quando o programa fecha, a janela fecha junto.
 - **Leitor de ROM**: confere a soma de verificação da Apple e diz de que
   Mac é a ROM. Teste a sua com `python3 -m mac68k rom ARQUIVO`.
 - **Ponte de janelas** (`mac68k/rootless.py`): cada janela do Mac mora num
@@ -76,6 +83,8 @@ Pela linha de comando:
     python3 -m mac68k boot classic.rom        # esta ROM, só desta vez
     python3 -m mac68k boot --png tela.png     # sem janela: 15 s de Mac e salva a tela
     python3 -m mac68k boot --disco sistema.img --disco hypercard.img
+    python3 -m mac68k boot --disco sistema.img --disco hypercard.img \
+        --abrir "HyperCard & Stacks:HyperCard"    # só o HyperCard, sem o Finder
 
 Com o Mac ligado, dá também para arrastar uma imagem de disco para a
 janela: o disco aparece no Finder em um segundo. Imagens de disco da Apple

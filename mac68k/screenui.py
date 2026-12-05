@@ -125,10 +125,11 @@ class MacApp(Adw.Application):
     away. The ROM is never part of mac68k: it stays on the user's computer.
     """
 
-    def __init__(self, scale=2, rom=None, disks=()):
+    def __init__(self, scale=2, rom=None, disks=(), launch=None):
         super().__init__(application_id=APP_ID)
         self.scale = scale
         self.disks = list(disks)
+        self.launch = launch
         self.forced_rom = rom
         self.mac = None
         self.timer = None
@@ -276,7 +277,7 @@ class MacApp(Adw.Application):
     def _boot(self, rom):
         self._stop()
         try:
-            self.mac = classic.Classic(rom, disks=self.disks)
+            self.mac = classic.Classic(rom, disks=self.disks, launch=self.launch)
         except classic.BootError as e:
             self._toast(str(e))
             return
@@ -291,8 +292,13 @@ class MacApp(Adw.Application):
         self.view.set_hexpand(True)
         self.stack.add_named(self.view, "mac")
         self.stack.set_visible_child_name("mac")
-        self.title.set_title(rom.model or rom.family_name or "Mac")
+        self.model = rom.model or rom.family_name or "Mac"
+        self.title.set_title(self.model)
         self.title.set_subtitle("Desktop do Mac")
+        if self.launch:
+            self.title.set_title(self.launch.rpartition(":")[2])
+            self.title.set_subtitle("Abrindo…")
+        self.launch_state = None
         self.lookup_action("forget-rom").set_enabled(self.forced_rom is None)
         self.view.grab_focus()
         self.start = time.monotonic()
@@ -319,6 +325,18 @@ class MacApp(Adw.Application):
             self._toast("O Mac parou: %s" % e)
             self.timer = None
             return False
+        if mac.launch_state != self.launch_state:
+            self.launch_state = mac.launch_state
+            if mac.launch_state == "launched":
+                self.title.set_subtitle(self.model)
+            elif mac.launch_state == "failed":
+                self._toast("Não deu para abrir %s (erro %d do Mac)" % (self.launch, mac.launch_error))
+                self.title.set_subtitle("Desktop do Mac")
+            elif mac.launch_state == "quit":
+                # the program was the point of this window: it closes with it
+                self._stop()
+                self.quit()
+                return False
         base = mac.screen_base
         if 0 < base < classic.RAM_SIZE:
             lo = base & ~0xFFF
@@ -329,8 +347,10 @@ class MacApp(Adw.Application):
         return True
 
 
-def run_app(scale=2, rom=None, disks=()):
+def run_app(scale=2, rom=None, disks=(), launch=None):
     """Opens mac68k: with `rom` (a Rom), boots it this time only; without,
     boots the default ROM or asks for one. `disks` are disk image files to
-    insert (a startup disk among them boots instead of the ROM's System)."""
-    return MacApp(scale, rom, disks).run([sys.argv[0]])
+    insert (a startup disk among them boots instead of the ROM's System).
+    `launch` ("Disk:Folder:App") opens that program without the Finder, and
+    the app ends when the program quits."""
+    return MacApp(scale, rom, disks, launch).run([sys.argv[0]])

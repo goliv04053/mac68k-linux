@@ -7,6 +7,9 @@ Uso:
     python3 -m mac68k boot ROM --png F    sem janela: roda alguns segundos e salva a tela em F
     python3 -m mac68k boot --disco IMG    insere imagens de disco (repita --disco); um disco de
                                           sistema dá boot no lugar do System da ROM
+    python3 -m mac68k boot --disco ... --abrir "Disco:Pasta:Programa"
+                                          abre o programa direto, sem o Finder; a janela
+                                          fecha quando ele fecha
     python3 -m mac68k demo [--escala N]  protótipo: o programa de teste em janelas GTK
 """
 
@@ -30,6 +33,8 @@ def main(argv=None):
     b.add_argument("--segundos", type=float, default=15, help="com --png: segundos de Mac a rodar (padrão 15)")
     b.add_argument("--disco", action="append", default=[], metavar="IMAGEM",
                    help="imagem de disco a inserir (pode repetir); as mudanças ficam só na memória")
+    b.add_argument("--abrir", metavar="CAMINHO",
+                   help='programa a abrir sem o Finder, caminho do Mac: "Disco:Pasta:Programa"')
     d = sub.add_parser("demo", help="roda o programa de teste do protótipo")
     d.add_argument("--escala", type=int, default=2, help="pixels do Linux por pixel do Mac (padrão 2)")
     d.add_argument("--programa", default=DEMO, help="código 68000 puro, carregado em 0x10000")
@@ -59,7 +64,7 @@ def main(argv=None):
                     print("mac68k: ainda não há ROM padrão; abra o mac68k ou passe o arquivo", file=sys.stderr)
                     return 1
                 from .screenui import run_app
-                return run_app(max(1, a.escala), disks=a.disco)
+                return run_app(max(1, a.escala), disks=a.disco, launch=a.abrir)
         else:
             try:
                 r = Rom.load(a.rom)
@@ -74,14 +79,20 @@ def main(argv=None):
             if not is_disk_image(path):
                 print("mac68k: %s não é uma imagem de disco de Mac" % path, file=sys.stderr)
                 return 1
+        if a.abrir and ":" not in a.abrir:
+            print('mac68k: --abrir precisa do caminho do Mac, como "Disco:Programa"', file=sys.stderr)
+            return 1
         if a.png:
             from . import classic
-            mac = classic.Classic(r, disks=a.disco)
+            mac = classic.Classic(r, disks=a.disco, launch=a.abrir)
             mac.run(int(classic.CLOCK_HZ * a.segundos))
             mac.screen_png(a.png, max(1, a.escala))
+            if mac.launch_state == "failed":
+                print("mac68k: não deu para abrir %s (erro %d do Mac)" % (a.abrir, mac.launch_error), file=sys.stderr)
+                return 1
             return 0
         from .screenui import run_app
-        return run_app(max(1, a.escala), r, a.disco)
+        return run_app(max(1, a.escala), r, a.disco, a.abrir)
     if a.cmd == "demo":
         from .gtkui import run_program
         with open(a.programa, "rb") as f:

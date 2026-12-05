@@ -1,8 +1,13 @@
-"""Testes das imagens de disco (mac68k/disks.py).
+"""Testes das imagens de disco (mac68k/disks.py) e de abrir um programa
+sem o Finder.
 
 Os volumes de teste são criados na hora com machfs (pip install machfs),
 se houver; os que ligam o Mac precisam de MAC68K_ROM, como em
-test_classic.py. Nenhuma imagem de disco da Apple entra no repositório.
+test_classic.py. Nenhuma imagem de disco da Apple entra no repositório:
+o teste do HyperCard só roda com MAC68K_SISTEMA (o disco "System Tools"
+do System 6.0.7) e MAC68K_HYPERCARD (o disquete "HyperCard & Stacks" do
+HyperCard 1.2.5). Com o 6.0.5 o HyperCard abre, mas ao sair fica esperando
+o Sound Manager, que ainda não tem som por trás.
 """
 
 import os
@@ -21,6 +26,8 @@ except ImportError:
     machfs = None
 
 ROM_PATH = os.environ.get("MAC68K_ROM")
+SYSTEM_DISK = os.environ.get("MAC68K_SISTEMA")
+HYPERCARD_DISK = os.environ.get("MAC68K_HYPERCARD")
 
 
 def hfs_volume(name, files=(), size=800 * 1024):
@@ -120,27 +127,62 @@ class MountTest(unittest.TestCase):
     def tearDownClass(cls):
         cls.tmp.cleanup()
 
-    def volumes(self, mac):
-        m, names = mac.m, []
-        vcb = m.r32(0x358)                              # VCBQHdr.qHead
-        while vcb:
-            names.append(bytes(m.rbytes(vcb + 45, m.r8(vcb + 44))).decode("mac_roman"))
-            vcb = m.r32(vcb)
-        return names
-
     def test_disk_is_mounted_and_one_inserted_later_too(self):
         with open(self.paths[0], "rb") as f:
             before = f.read()
         mac = classic.Classic(self.rom, clock=3000000000, disks=self.paths[:1])
         self.assertTrue(mac.rom_disk)                   # no System on it: the ROM's
         mac.run(classic.CLOCK_HZ * 12)
-        self.assertEqual(self.volumes(mac)[-1:], ["Teste"])
+        self.assertEqual(mac.volumes()[-1:], ["Teste"])
         self.assertTrue(mac.insert_disk(self.paths[1]))
         mac.run(classic.CLOCK_HZ * 3)
-        self.assertIn("Outro", self.volumes(mac))
+        self.assertIn("Outro", mac.volumes())
         with open(self.paths[0], "rb") as f:
             self.assertEqual(f.read(), before)          # copy on write
         self.assertEqual(mac.unhandled, {})
+
+    def test_launch_checks_the_application_first(self):
+        # a failed _Launch stops the Mac with a system alert: mac68k asks
+        # the File Manager first and leaves the Finder running
+        for path, err in (("Teste:Nada", -43), ("Teste:Leia-me", -192)):
+            mac = classic.Classic(self.rom, clock=3000000000, disks=self.paths[:1], launch=path)
+            mac.run(classic.CLOCK_HZ * 14)
+            self.assertEqual((mac.launch_state, mac.launch_error), ("failed", err))
+            self.assertEqual(mac.app_name, "Finder")
+
+
+class LaunchStubTest(unittest.TestCase):
+    def test_stub_calls_launch_with_the_program_name(self):
+        data = classic.Classic._launch_stub(bytes(512 << 10), "Disco:Pasta:Programa")
+        so = classic.LAUNCH_STUB
+        self.assertEqual(struct.unpack_from(">5H", data, so),
+                         (classic.OP["LAUNCH_CHECK"], 0x4A80, 0x6704, 0xA9F2, classic.OP["LAUNCH_FAILED"]))
+        self.assertEqual(struct.unpack_from(">H", data, so + 10)[0], classic.JMP)
+        self.assertEqual(struct.unpack_from(">I", data, classic.LAUNCH_PB)[0],
+                         classic.ROM_BASE + classic.LAUNCH_NAME)
+        self.assertEqual(data[classic.LAUNCH_NAME:classic.LAUNCH_NAME + 9], b"\x08Programa")
+        with self.assertRaises(classic.BootError):
+            classic.Classic._launch_stub(bytes(512 << 10), "SemDisco")
+
+
+@unittest.skipUnless(ROM_PATH and SYSTEM_DISK and HYPERCARD_DISK,
+                     "defina MAC68K_ROM, MAC68K_SISTEMA e MAC68K_HYPERCARD")
+class HyperCardTest(unittest.TestCase):
+    def test_hypercard_opens_without_the_finder_and_quits(self):
+        mac = classic.Classic(rom.Rom.load(ROM_PATH), clock=3000000000,
+                              disks=[SYSTEM_DISK, HYPERCARD_DISK], launch="HyperCard & Stacks:HyperCard")
+        self.assertFalse(mac.rom_disk)
+        mac.run(classic.CLOCK_HZ * 20)                  # boot, then the Home stack
+        self.assertEqual((mac.launch_state, mac.app_name), ("launched", "HyperCard"))
+        T = classic.TICK_CYCLES
+        mac.press_key(0x37, True)                       # Command-Q
+        mac.run(T * 2)
+        mac.press_key(0x0C, True)
+        mac.run(T * 2)
+        mac.press_key(0x0C, False)
+        mac.press_key(0x37, False)
+        mac.run(classic.CLOCK_HZ * 5)
+        self.assertTrue(mac.app_quit)
 
 
 if __name__ == "__main__":

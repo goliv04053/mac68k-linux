@@ -55,6 +55,7 @@ OPS = {
     0x7131: "SOUNDIN_OPEN", 0x7132: "SOUNDIN_PRIME", 0x7133: "SOUNDIN_CONTROL",
     0x7134: "SOUNDIN_STATUS", 0x7135: "SOUNDIN_CLOSE",
     0x7136: "DEBUGUTIL", 0x7137: "IDLE_TIME", 0x7138: "SUSPEND",
+    0x7180: "LAUNCH_CHECK", 0x7181: "LAUNCH_FAILED",   # mac68k's own, not Basilisk II's
 }
 OP = {name: code for code, name in OPS.items()}
 
@@ -72,6 +73,12 @@ DiskDriverFlags = 0x6F04
 # offsets in the Classic ROM (version $0276) where the drivers go
 SONY_OFFSET = 0x34680
 SERD_OFFSET = 0x31BAE
+# mac68k's own code in the space the old .Sony driver leaves free
+LAUNCH_STUB = SONY_OFFSET + 0xE00       # SystemTask patch that launches the app
+LAUNCH_PB = SONY_OFFSET + 0xE20         # Launch's parameter block, then the path
+LAUNCH_NAME = SONY_OFFSET + 0xE30
+SystemTask = 0xA9B4
+CurApName, FinderName, VCBQHdr = 0x910, 0x2E0, 0x356
 
 # seconds from 1 Jan 1904 (the Mac's epoch) to 1 Jan 1970
 MAC_EPOCH = 2082844800
@@ -190,9 +197,12 @@ class Classic:
     """A Mac Classic: CPU, RAM, the patched ROM and the answers to its
     EMUL_OPs. `disks` are disk image files, one drive each (`disk_mode`:
     see disks.Drive). `rom_disk` boots the System 6.0.3 inside the Classic's
-    ROM; by default it does unless one of the disks is a startup disk."""
+    ROM; by default it does unless one of the disks is a startup disk.
+    `launch` is the full Mac path of an application ("Disk:Folder:App"):
+    it is opened as soon as its disk is mounted, and `app_quit` turns True
+    when it quits."""
 
-    def __init__(self, rom, rom_disk=None, clock=None, disks=(), disk_mode="cow"):
+    def __init__(self, rom, rom_disk=None, clock=None, disks=(), disk_mode="cow", launch=None):
         if rom.family != "classic" or not rom.intact:
             raise BootError("esta ROM não é de um Mac SE/Classic intacto")
         self.rom = rom
@@ -206,6 +216,11 @@ class Classic:
         self.rom_disk = rom_disk
         if rom_disk:
             data = data[:0x3F83C] + struct.pack(">H", NOP) + data[0x3F83E:]
+        self.launch = launch
+        self.launch_state = None         # None, "hooked", "launched", "quit", "failed"
+        self.launch_error = 0
+        if launch is not None:
+            data = self._launch_stub(data, launch)
         m.mv[ROM_BASE:ROM_BASE + len(data)] = data
         m.set_readonly(ROM_BASE, 0x1000000)        # the ROM and the empty I/O space
         self.xpram = default_xpram()
@@ -442,6 +457,125 @@ class Classic:
         m.w32(0x134, 0xDEADBEEF)                     # fake SonyVars
         m.w16(0x142, 0)                              # DskErr
         r.d[0] = noErr
+
+    # -- opening an application without the Finder -----------------------------------------
+    @staticmethod
+    def _launch_stub(data, path):
+        folder, _, app = path.rpartition(":")
+        name = app.encode("mac_roman")
+        if not folder or not 0 < len(name) < 32:
+            raise BootError("caminho de aplicativo inválido: %r" % path)
+        code = struct.pack(">HHHHHH", OP["LAUNCH_CHECK"],
+                           0x4A80,            # tst.l   d0
+                           0x6704,            # beq.s   +4
+                           0xA9F2,            # _Launch: returns only on an error
+                           OP["LAUNCH_FAILED"],
+                           JMP) + bytes(4)    # jmp     the original SystemTask
+        pb = struct.pack(">IH", ROM_BASE + LAUNCH_NAME, 0)
+        data = bytearray(data)
+        data[LAUNCH_STUB:LAUNCH_STUB + len(code)] = code
+        data[LAUNCH_PB:LAUNCH_PB + len(pb)] = pb
+        data[LAUNCH_NAME:LAUNCH_NAME + 1 + len(name)] = bytes([len(name)]) + name
+        return bytes(data)
+
+    @property
+    def app_name(self):
+        """CurApName: the application running now."""
+        m = self.m
+        n = m.r8(CurApName)
+        return bytes(m.rbytes(CurApName + 1, min(n, 31))).decode("mac_roman", "replace")
+
+    def volumes(self):
+        """Names of the mounted volumes."""
+        m, names = self.m, []
+        vcb = m.r32(VCBQHdr + 2)
+        while vcb:
+            names.append(bytes(m.rbytes(vcb + 45, min(m.r8(vcb + 44), 27))).decode("mac_roman", "replace"))
+            vcb = m.r32(vcb)
+        return names
+
+    def _hook_launch(self):
+        """Once the shell (the Finder) runs, routes SystemTask through the
+        launch stub: the Mac calls it from the application, the right place
+        to call _Launch."""
+        m = self.m
+        n = m.r8(FinderName)
+        shell = bytes(m.rbytes(FinderName + 1, min(n, 15))).decode("mac_roman", "replace")
+        if not n or self.app_name != shell:
+            return
+        entry = 0xE00 + (SystemTask & 0x1FF) * 4
+        orig = m.r32(entry)
+        m.mv[ROM_BASE + LAUNCH_STUB + 12:ROM_BASE + LAUNCH_STUB + 16] = struct.pack(">I", orig)
+        m.w32(entry, ROM_BASE + LAUNCH_STUB)
+        self.shell = shell
+        self.launch_state = "hooked"
+
+    def op_launch_check(self, r):
+        r.d[0] = 0
+        if self.launch_state == "hooked":
+            if self.launch.split(":")[0] in self.volumes():
+                err = self._prepare_launch()
+                if err:
+                    self.launch_state, self.launch_error = "failed", err
+                    self.log.append((self.m.cycles, "%s: erro %d" % (self.launch, err)))
+                    return
+                r.d[0] = 1
+                r.a[0] = ROM_BASE + LAUNCH_PB
+                self.launch_state = "launched"
+                self.log.append((self.m.cycles, "Launch %s" % self.launch))
+
+    def _check_quit(self):
+        if self.launch_state == "launched" and self.app_name == self.shell:
+            self.launch_state = "quit"
+            self.log.append((self.m.cycles, "%s fechou" % self.launch))
+
+    def _prepare_launch(self):
+        """Makes the application's folder the default directory (as the
+        Finder does: the program looks for its files there) and checks that
+        the application is there, since a failed _Launch stops the Mac with
+        a system alert. Runs in the application's context. Returns an OSErr."""
+        m = self.m
+        folder, _, app = self.launch.rpartition(":")
+        t = Regs()
+        t.d[0] = 128 + 256
+        self.execute68k_trap(0xA31E, t)                 # NewPtrClear
+        pb = t.a[0]
+        if not pb:
+            return -108                                 # memFullErr
+        try:
+            name = (folder + ":").encode("mac_roman")[:255]
+            m.wbytes(pb + 128, bytes([len(name)]) + name)
+            m.w32(pb + ioNamePtr, pb + 128)
+            err = self._trap_err(0xA215, pb)            # _HSetVol
+            if err:
+                return err
+            name = app.encode("mac_roman")
+            m.wbytes(pb, bytes(128))
+            m.wbytes(pb + 128, bytes([len(name)]) + name)
+            m.w32(pb + ioNamePtr, pb + 128)
+            err = self._trap_err(0xA00C, pb)            # _GetFileInfo
+            if not err and m.r32(pb + 32) != 0x4150504C:   # fdType 'APPL'
+                err = -192                              # resNotFound: not an application
+            return err
+        finally:
+            t = Regs()
+            t.a[0] = pb
+            self.execute68k_trap(0xA01F, t)             # DisposePtr
+
+    def _trap_err(self, trap, pb):
+        t = Regs()
+        t.a[0] = pb
+        self.execute68k_trap(trap, t)
+        return ((t.d[0] & 0xFFFF) ^ 0x8000) - 0x8000
+
+    def op_launch_failed(self, r):
+        self.launch_state = "failed"
+        self.launch_error = ((r.d[0] & 0xFFFF) ^ 0x8000) - 0x8000      # an OSErr
+        self.log.append((self.m.cycles, "Launch %s: erro %d" % (self.launch, self.launch_error)))
+
+    @property
+    def app_quit(self):
+        return self.launch_state == "quit"
 
     def insert_disk(self, path, mode="cow"):
         """Inserts a disk image while the Mac runs (False: no free drive or
@@ -681,6 +815,9 @@ class Classic:
                 self.ticks_60 += 1
                 if self.ticks_60 % 60 == 0:
                     self.disk.interrupt()                 # once a second
+                    if self.launch and self.launch_state is None:
+                        self._hook_launch()
+                    self._check_quit()
                 r.d[0] = 1           # the ROM's handler then runs the VBL tasks
         if self.pending_adb and self.started:
             self.pending_adb = False
