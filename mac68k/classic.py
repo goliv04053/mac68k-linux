@@ -22,7 +22,7 @@ run. A boot is therefore the same every time, which the tests rely on.
 import struct
 import time
 
-from . import drivers, rsrcpatch
+from . import drivers, rsrcpatch, toolbox
 from .disks import DiskDriver, Drive
 from .machine import CPU_68000, Machine, MachineError
 
@@ -56,6 +56,7 @@ OPS = {
     0x7134: "SOUNDIN_STATUS", 0x7135: "SOUNDIN_CLOSE",
     0x7136: "DEBUGUTIL", 0x7137: "IDLE_TIME", 0x7138: "SUSPEND",
     0x7180: "LAUNCH_CHECK", 0x7181: "LAUNCH_FAILED",   # mac68k's own, not Basilisk II's
+    0x7182: "MENUSELECT_CHECK",
 }
 OP = {name: code for code, name in OPS.items()}
 
@@ -77,7 +78,10 @@ SERD_OFFSET = 0x31BAE
 LAUNCH_STUB = SONY_OFFSET + 0xE00       # SystemTask patch that launches the app
 LAUNCH_PB = SONY_OFFSET + 0xE20         # Launch's parameter block, then the path
 LAUNCH_NAME = SONY_OFFSET + 0xE30
-SystemTask = 0xA9B4
+MENU_STUB = SONY_OFFSET + 0xE80        # MenuSelect patch: a menu chosen on the GNOME side
+CALL_STUB = SONY_OFFSET + 0xEC0         # a trap and EXEC_RETURN, for toolbox.call
+SCRATCH = SONY_OFFSET + 0xF00           # 256 bytes for arguments of Toolbox calls
+SystemTask, MenuSelect = 0xA9B4, 0xA93D
 CurApName, FinderName, VCBQHdr = 0x910, 0x2E0, 0x356
 
 # seconds from 1 Jan 1904 (the Mac's epoch) to 1 Jan 1970
@@ -219,6 +223,9 @@ class Classic:
         self.launch = launch
         self.launch_state = None         # None, "hooked", "launched", "quit", "failed"
         self.launch_error = 0
+        self.menu_choice = None
+        self.menu_choice_at = 0
+        self.menu_return = None
         if launch is not None:
             data = self._launch_stub(data, launch)
         m.mv[ROM_BASE:ROM_BASE + len(data)] = data
@@ -240,6 +247,7 @@ class Classic:
         self.key_reg2 = [0xFF, 0xFF]
         self.key_reg3 = [0x62, 0x05]
         self.mouse_pos = None            # (h, v) to put in low memory
+        self.mouse_at = None             # where the mouse was last put
         self.mouse_buttons = []          # button changes waiting: True = down
         self.mouse_down = False
         self.keys = []                   # ADB key codes waiting (bit 7 = released)
@@ -288,6 +296,10 @@ class Classic:
             raise BootError("parada inesperada em %06X" % x)
         self._clock()
         return False
+
+    def run_nested(self):
+        """Runs the Mac from its PC until it reaches an EXEC_RETURN."""
+        self._run_nested()
 
     def _run_nested(self):
         self.depth += 1
@@ -472,7 +484,15 @@ class Classic:
                            OP["LAUNCH_FAILED"],
                            JMP) + bytes(4)    # jmp     the original SystemTask
         pb = struct.pack(">IH", ROM_BASE + LAUNCH_NAME, 0)
+        menu = struct.pack(">HHHHHHH", OP["MENUSELECT_CHECK"],
+                           0x4A80,             # tst.l   d0
+                           0x6706,             # beq.s   +6
+                           0x205F,             # movea.l (a7)+, a0
+                           0x588F,             # addq.l  #4, a7: the Point argument
+                           0x4ED0,             # jmp     (a0): the result is in place
+                           JMP) + bytes(4)     # jmp     the original MenuSelect
         data = bytearray(data)
+        data[MENU_STUB:MENU_STUB + len(menu)] = menu
         data[LAUNCH_STUB:LAUNCH_STUB + len(code)] = code
         data[LAUNCH_PB:LAUNCH_PB + len(pb)] = pb
         data[LAUNCH_NAME:LAUNCH_NAME + 1 + len(name)] = bytes([len(name)]) + name
@@ -507,6 +527,9 @@ class Classic:
         orig = m.r32(entry)
         m.mv[ROM_BASE + LAUNCH_STUB + 12:ROM_BASE + LAUNCH_STUB + 16] = struct.pack(">I", orig)
         m.w32(entry, ROM_BASE + LAUNCH_STUB)
+        entry = 0xE00 + (MenuSelect & 0x1FF) * 4
+        m.mv[ROM_BASE + MENU_STUB + 14:ROM_BASE + MENU_STUB + 18] = struct.pack(">I", m.r32(entry))
+        m.w32(entry, ROM_BASE + MENU_STUB)
         self.shell = shell
         self.launch_state = "hooked"
 
@@ -523,6 +546,40 @@ class Classic:
                 r.a[0] = ROM_BASE + LAUNCH_PB
                 self.launch_state = "launched"
                 self.log.append((self.m.cycles, "Launch %s" % self.launch))
+
+    def scratch(self, n):
+        """A few bytes the Mac can read, for Toolbox call arguments."""
+        assert n <= 256
+        return ROM_BASE + SCRATCH
+
+    def choose_menu(self, menu_id, item):
+        """Chooses a menu item as if picked from the Mac's menu bar: a click
+        on the menu's title makes the program call MenuSelect, and the
+        patched MenuSelect answers the item at once, without pulling the
+        menu down. False if the program has no such menu."""
+        left = toolbox.menu_left(self.m, menu_id)
+        if left is None:
+            return False
+        self.menu_choice = ((menu_id & 0xFFFF) << 16) | (item & 0xFFFF)
+        self.menu_choice_at = self.m.cycles
+        self.menu_return = self.mouse_at
+        self.move_mouse(left + 4, 2)
+        self.press_mouse(True)
+        return True
+
+    def op_menuselect_check(self, r):
+        r.d[0] = 0
+        choice = self.menu_choice
+        if choice is None:
+            return
+        self.menu_choice = None
+        self.press_mouse(False)
+        if self.menu_return is not None:
+            self.move_mouse(*self.menu_return)
+        if self.m.cycles - self.menu_choice_at > 2 * CLOCK_HZ:
+            return                                      # too late: a real click
+        self.m.w32(self.m.sp + 8, choice)
+        r.d[0] = 1
 
     def _check_quit(self):
         if self.launch_state == "launched" and self.app_name == self.shell:
@@ -663,7 +720,7 @@ class Classic:
 
     # input from Linux: queued here, handed to the Mac at its next interrupt
     def move_mouse(self, h, v):
-        self.mouse_pos = (h, v)
+        self.mouse_pos = self.mouse_at = (h, v)
         self._want_adb()
 
     def press_mouse(self, down):

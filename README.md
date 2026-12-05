@@ -23,8 +23,9 @@ com o desktop inteiro numa janela do GNOME. Mouse e teclado funcionam
 (Ctrl é a tecla Command, Alt é a Option). Imagens de disco (disquetes e
 HDs) entram como drives, e um programa pode abrir direto, sem o Finder:
 com o disco de sistema do System 6.0.7, o HyperCard 1.2.5 abre sozinho na
-janela, que fecha quando ele fecha. As janelas separadas, uma por janela do
-Mac, são o passo seguinte.
+janela, com os menus dele na barra de menus do GNOME, e a janela fecha
+quando ele fecha. As janelas separadas, uma por janela do Mac, são o passo
+seguinte.
 
 O que já existe:
 
@@ -50,6 +51,13 @@ O que já existe:
   Finder faz) e o `_Launch` abre o programa. Antes o mac68k confere no
   File Manager que o programa existe, porque um `_Launch` que falha trava o
   Mac num alerta. Quando o programa fecha, a janela fecha junto.
+- **Menus no GNOME** (`mac68k/toolbox.py`): os menus do programa são lidos
+  da `MenuList` do Mac e viram uma barra de menus do GTK, com itens
+  desligados, marcas e atalhos (Ctrl no lugar de Command); a barra do Mac
+  sai de vista. Escolher um item clica no título do menu no Mac, e o
+  `MenuSelect`, desviado, responde o item na hora, sem abrir o menu. Um menu
+  que o GNOME não sabe mostrar (a paleta Tools do HyperCard) leva ao
+  Desktop do Mac, que continua no menu da janela.
 - **Leitor de ROM**: confere a soma de verificação da Apple e diz de que
   Mac é a ROM. Teste a sua com `python3 -m mac68k rom ARQUIVO`.
 - **Ponte de janelas** (`mac68k/rootless.py`): cada janela do Mac mora num

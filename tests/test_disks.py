@@ -18,7 +18,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from mac68k import classic, disks, rom  # noqa: E402
+from mac68k import classic, disks, rom, toolbox  # noqa: E402
 
 try:
     import machfs
@@ -174,6 +174,18 @@ class HyperCardTest(unittest.TestCase):
         self.assertFalse(mac.rom_disk)
         mac.run(classic.CLOCK_HZ * 20)                  # boot, then the Home stack
         self.assertEqual((mac.launch_state, mac.app_name), ("launched", "HyperCard"))
+        titles = [t for _, t, _, _ in toolbox.menus(mac.m)]
+        self.assertEqual(titles, ["\uf8ff", "File", "Edit", "Go", "Tools"])
+        windows = len(toolbox.windows(mac.m))
+        self.assertTrue(mac.choose_menu(4, 3))          # Go > Help: asks where Help is
+        mac.run(classic.CLOCK_HZ * 4)
+        self.assertIsNone(mac.menu_choice)
+        self.assertEqual(len(toolbox.windows(mac.m)), windows + 1)
+        for code, down in ((0x37, True), (0x2F, True), (0x2F, False), (0x37, False)):
+            mac.press_key(code, down)                   # Command-period: Cancel
+            mac.run(classic.TICK_CYCLES * 3)
+        mac.run(classic.CLOCK_HZ * 2)
+        self.assertEqual(len(toolbox.windows(mac.m)), windows)
         T = classic.TICK_CYCLES
         mac.press_key(0x37, True)                       # Command-Q
         mac.run(T * 2)
