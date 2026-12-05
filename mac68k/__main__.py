@@ -7,6 +7,8 @@ Uso:
     python3 -m mac68k boot ROM --png F    sem janela: roda alguns segundos e salva a tela em F
     python3 -m mac68k boot --disco IMG    insere imagens de disco (repita --disco); um disco de
                                           sistema dá boot no lugar do System da ROM
+    python3 -m mac68k boot --pasta DIR    uma pasta do Linux como disco do Mac (repita --pasta); o
+                                          que o Mac grava nela volta para a pasta
     python3 -m mac68k boot --disco ... --abrir "Disco:Pasta:Programa"
                                           abre o programa direto, sem o Finder; a janela
                                           fecha quando ele fecha
@@ -36,11 +38,14 @@ def main(argv=None):
     b.add_argument("--segundos", type=float, default=15, help="com --png: segundos de Mac a rodar (padrão 15)")
     b.add_argument("--disco", action="append", default=[], metavar="IMAGEM",
                    help="imagem de disco a inserir (pode repetir); as mudanças ficam só na memória")
+    b.add_argument("--pasta", action="append", default=[], metavar="PASTA",
+                   help="pasta do Linux a inserir como disco (pode repetir); as mudanças voltam para a pasta")
     b.add_argument("--abrir", metavar="CAMINHO",
                    help='programa a abrir sem o Finder, caminho do Mac: "Disco:Pasta:Programa"')
     b.add_argument("--id", help=argparse.SUPPRESS)       # the shortcut's application id
     t = sub.add_parser("atalho", help="cria um atalho do programa no menu de aplicativos do GNOME")
     t.add_argument("--disco", action="append", default=[], metavar="IMAGEM", help="imagem de disco (pode repetir)")
+    t.add_argument("--pasta", action="append", default=[], metavar="PASTA", help="pasta do Linux como disco (pode repetir)")
     t.add_argument("--abrir", required=True, metavar="CAMINHO", help='o programa: "Disco:Pasta:Programa"')
     t.add_argument("--nome", help="nome no menu (padrão: o do programa)")
     t.add_argument("--remover", action="store_true", help="remove o atalho")
@@ -75,7 +80,8 @@ def main(argv=None):
                     print("mac68k: ainda não há ROM padrão; abra o mac68k ou passe o arquivo", file=sys.stderr)
                     return 1
                 from .screenui import run_app
-                return run_app(max(1, a.escala), disks=a.disco, launch=a.abrir, app_id=app_id(a))
+                return run_app(max(1, a.escala), disks=a.disco, launch=a.abrir, app_id=app_id(a),
+                               folders=a.pasta)
         else:
             try:
                 r = Rom.load(a.rom)
@@ -93,22 +99,41 @@ def main(argv=None):
         if a.abrir and ":" not in a.abrir:
             print('mac68k: --abrir precisa do caminho do Mac, como "Disco:Programa"', file=sys.stderr)
             return 1
+        if not check_folders(a.pasta):
+            return 1
         if a.png:
             from . import classic
-            mac = classic.Classic(r, disks=a.disco, launch=a.abrir)
+            mac = classic.Classic(r, disks=a.disco, launch=a.abrir, folders=a.pasta)
             mac.run(int(classic.CLOCK_HZ * a.segundos))
+            mac.sync_folders()
             mac.screen_png(a.png, max(1, a.escala))
             if mac.launch_state == "failed":
                 print("mac68k: não deu para abrir %s (erro %d do Mac)" % (a.abrir, mac.launch_error), file=sys.stderr)
                 return 1
             return 0
         from .screenui import run_app
-        return run_app(max(1, a.escala), r, a.disco, a.abrir, app_id(a))
+        return run_app(max(1, a.escala), r, a.disco, a.abrir, app_id(a), a.pasta)
     if a.cmd == "demo":
         from .gtkui import run_program
         with open(a.programa, "rb") as f:
             return run_program(f.read(), max(1, a.escala))
     return 0
+
+
+def check_folders(folders):
+    """The --pasta folders exist, and machfs is there to build their disks."""
+    for path in folders:
+        if not os.path.isdir(path):
+            print("mac68k: %s não é uma pasta" % path, file=sys.stderr)
+            return False
+    if folders:
+        from .hfsfolder import _machfs
+        try:
+            _machfs()
+        except RuntimeError as e:
+            print("mac68k: %s" % e, file=sys.stderr)
+            return False
+    return True
 
 
 def app_id(a):
@@ -137,12 +162,14 @@ def make_shortcut(a):
         if not is_disk_image(path):
             print("mac68k: %s não é uma imagem de disco de Mac" % path, file=sys.stderr)
             return 1
+    if not check_folders(a.pasta):
+        return 1
     r = settings.default_rom()
     if r is None:
         print("mac68k: ainda não há ROM padrão; abra o mac68k primeiro", file=sys.stderr)
         return 1
     print("ligando o Mac para abrir %s e pegar o ícone…" % name)
-    mac = classic.Classic(r, disks=a.disco, launch=a.abrir)
+    mac = classic.Classic(r, disks=a.disco, launch=a.abrir, folders=a.pasta)
     for _ in range(60):
         mac.run(classic.CLOCK_HZ)
         if mac.app_icon is not None or mac.launch_state == "failed":
@@ -150,7 +177,8 @@ def make_shortcut(a):
     if mac.launch_state == "failed":
         print("mac68k: não deu para abrir %s (erro %d do Mac)" % (a.abrir, mac.launch_error), file=sys.stderr)
         return 1
-    path = shortcut.create(name, a.disco, a.abrir, mac.app_icon)
+    mac.sync_folders()
+    path = shortcut.create(name, a.disco, a.abrir, mac.app_icon, folders=a.pasta)
     print("pronto: %s" % path)
     return 0
 

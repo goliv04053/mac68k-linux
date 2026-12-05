@@ -137,15 +137,17 @@ class MacApp(Adw.Application):
     away. The ROM is never part of mac68k: it stays on the user's computer.
     """
 
-    def __init__(self, scale=2, rom=None, disks=(), launch=None, app_id=None):
+    def __init__(self, scale=2, rom=None, disks=(), launch=None, app_id=None, folders=()):
         super().__init__(application_id=app_id or APP_ID)
         self.scale = scale
         self.disks = list(disks)
+        self.folders = list(folders)
         self.launch = launch
         self.forced_rom = rom
         self.mac = None
         self.timer = None
         self.connect("activate", self._activate)
+        self.connect("shutdown", lambda app: self._stop())
 
     # -- window -----------------------------------------------------------------------------
     def _activate(self, app):
@@ -181,12 +183,14 @@ class MacApp(Adw.Application):
         for name, cb in (("choose-rom", lambda *a: self._choose()),
                          ("forget-rom", lambda *a: self._forget()),
                          ("about", lambda *a: self._about()),
-                         ("create-shortcut", lambda *a: self._create_shortcut())):
+                         ("create-shortcut", lambda *a: self._create_shortcut()),
+                         ("insert-folder", lambda *a: self._choose_folder())):
             act = Gio.SimpleAction.new(name, None)
             act.connect("activate", cb)
             self.add_action(act)
         self.lookup_action("forget-rom").set_enabled(False)
         self.lookup_action("create-shortcut").set_enabled(False)
+        self.lookup_action("insert-folder").set_enabled(False)
 
         win.present()
         rom = self.forced_rom or settings.default_rom()
@@ -201,6 +205,7 @@ class MacApp(Adw.Application):
         roms.append("Esquecer a ROM", "app.forget-rom")
         menu.append_section(None, roms)
         program = Gio.Menu()
+        program.append("Inserir pasta como disco…", "app.insert-folder")
         program.append("Criar atalho no GNOME", "app.create-shortcut")
         menu.append_section(None, program)
         about = Gio.Menu()
@@ -267,7 +272,7 @@ class MacApp(Adw.Application):
             return
         name = self.launch.rpartition(":")[2]
         try:
-            shortcut.create(name, self.disks, self.launch, mac.app_icon)
+            shortcut.create(name, self.disks, self.launch, mac.app_icon, folders=self.folders)
         except OSError as e:
             self._toast("Não deu para criar o atalho: %s" % e.strerror)
             return
@@ -321,9 +326,41 @@ class MacApp(Adw.Application):
 
         dialog.open(self.win, None, done)
 
+    def _choose_folder(self):
+        dialog = Gtk.FileDialog(title="Inserir uma pasta como disco do Mac", modal=True)
+
+        def done(d, res):
+            try:
+                gfile = d.select_folder_finish(res)
+            except GLib.Error:
+                return                              # cancelled
+            if gfile is not None:
+                self._use_file(gfile.get_path())
+
+        dialog.select_folder(self.win, None, done)
+
+    def _insert_folder(self, path):
+        """A Linux folder becomes a Mac disk; what the Mac writes on it goes
+        back to the folder."""
+        try:
+            ok = self.mac.insert_folder(path)
+        except RuntimeError as e:                  # machfs missing
+            self._toast(str(e)[:1].upper() + str(e)[1:])
+            return
+        except OSError as e:
+            self._toast("Não deu para ler a pasta: %s" % e.strerror)
+            return
+        if ok:
+            self.folders.append(path)
+        self._toast(("Pasta “%s” inserida como disco" if ok else "Não há mais drives livres para “%s”")
+                    % os.path.basename(os.path.abspath(path)))
+
     def _use_file(self, path):
         if not path:
             self._toast("Esse arquivo não está numa pasta local")
+            return
+        if self.mac is not None and os.path.isdir(path):
+            self._insert_folder(path)
             return
         if self.mac is not None and is_disk_image(path):
             try:
@@ -368,9 +405,9 @@ class MacApp(Adw.Application):
     def _boot(self, rom):
         self._stop()
         try:
-            self.mac = classic.Classic(rom, disks=self.disks, launch=self.launch)
-        except classic.BootError as e:
-            self._toast(str(e))
+            self.mac = classic.Classic(rom, disks=self.disks, launch=self.launch, folders=self.folders)
+        except (classic.BootError, RuntimeError) as e:
+            self._toast(str(e)[:1].upper() + str(e)[1:])
             return
         except OSError as e:
             self._toast("Não deu para abrir o disco %s: %s" % (e.filename, e.strerror))
@@ -407,6 +444,7 @@ class MacApp(Adw.Application):
         self.lookup_action("show-desktop").set_state(GLib.Variant.new_boolean(True))
         self.menubar.set_visible(False)
         self.lookup_action("forget-rom").set_enabled(self.forced_rom is None)
+        self.lookup_action("insert-folder").set_enabled(True)
         self.view.grab_focus()
         self.start = time.monotonic()
         self.ticks = 0
@@ -417,7 +455,11 @@ class MacApp(Adw.Application):
         if self.timer:
             GLib.source_remove(self.timer)
             self.timer = None
+        if self.mac is not None:
+            self.mac.sync_folders()            # the last writes go to the folders
         self.mac = None
+        if hasattr(self, "win"):
+            self.lookup_action("insert-folder").set_enabled(False)
 
     def _frame(self):
         mac = self.mac
@@ -464,13 +506,14 @@ class MacApp(Adw.Application):
         return True
 
 
-def run_app(scale=2, rom=None, disks=(), launch=None, app_id=None):
+def run_app(scale=2, rom=None, disks=(), launch=None, app_id=None, folders=()):
     """Opens mac68k: with `rom` (a Rom), boots it this time only; without,
     boots the default ROM or asks for one. `disks` are disk image files to
     insert (a startup disk among them boots instead of the ROM's System).
-    `launch` ("Disk:Folder:App") opens that program without the Finder, and
-    the app ends when the program quits."""
+    `folders` are Linux folders inserted as disks. `launch`
+    ("Disk:Folder:App") opens that program without the Finder, and the app
+    ends when the program quits."""
     # on X11 GNOME matches windows to the .desktop file by WM_CLASS, which
     # GTK takes from the program name; on Wayland by the application id
     GLib.set_prgname(app_id or APP_ID)
-    return MacApp(scale, rom, disks, launch, app_id).run([sys.argv[0]])
+    return MacApp(scale, rom, disks, launch, app_id, folders).run([sys.argv[0]])

@@ -45,6 +45,16 @@ O que já existe:
   ficam só na memória e o arquivo não muda. Um disco de sistema dá boot no
   lugar do System da ROM; os outros são montados depois do boot, como um
   disquete inserido.
+- **Pasta do Linux como disco** (`mac68k/hfsfolder.py`): uma pasta vira
+  um disco HFS de verdade para o System 6, montado com o
+  [machfs](https://github.com/elliotnunn/machfs). Dois segundos depois de o
+  Mac parar de gravar, o que ele criou, mudou ou apagou volta para a pasta
+  (o que ele apaga vai para a Lixeira do GNOME). Textos ficam em UTF-8 do
+  lado do Linux; tipo e criador de outros arquivos ficam em `nome.idump` e o
+  resource fork em `nome.rdump`, como nas ferramentas do machfs. O que muda
+  do lado do Linux aparece quando a pasta é inserida de novo. O System 6 não
+  tem um jeito documentado de ligar uma pasta ao vivo; isso fica para os
+  Macs com System 7, com o extfs do Basilisk II.
 - **Abrir um programa sem o Finder** (`--abrir`): quando o Finder sobe, o
   mac68k desvia o `SystemTask` por um trecho de código seu; assim que o
   disco do programa está montado, a pasta dele vira a pasta padrão (como o
@@ -76,6 +86,7 @@ No Fedora:
 
     sudo dnf install python3-gobject gtk4 libadwaita gcc
     sh mac68k/cpu/build.sh
+    pip install --user machfs        # só para usar pastas do Linux como disco
 
 Depois, abra o mac68k:
 
@@ -97,6 +108,7 @@ Pela linha de comando:
     python3 -m mac68k boot --disco sistema.img --disco hypercard.img
     python3 -m mac68k boot --disco sistema.img --disco hypercard.img \
         --abrir "HyperCard & Stacks:HyperCard"    # só o HyperCard, sem o Finder
+    python3 -m mac68k boot --disco sistema.img --pasta ~/Documentos/Mac
 
 Para pôr o programa no menu de aplicativos do GNOME, use "Criar atalho no
 GNOME" no menu da janela enquanto ele está aberto, ou:
@@ -105,8 +117,10 @@ GNOME" no menu da janela enquanto ele está aberto, ou:
         --abrir "HyperCard & Stacks:HyperCard"
     python3 -m mac68k atalho --abrir "HyperCard & Stacks:HyperCard" --remover
 
-Com o Mac ligado, dá também para arrastar uma imagem de disco para a
-janela: o disco aparece no Finder em um segundo. Imagens de disco da Apple
+Com o Mac ligado, dá também para arrastar uma imagem de disco ou uma pasta
+para a janela (ou usar "Inserir pasta como disco…" no menu): o disco
+aparece no Finder em um segundo. Ao fechar a janela, o que faltava gravar
+vai para a pasta. Imagens de disco da Apple
 (System, HyperCard) ficam por sua conta, como a ROM.
 
 `--escala 1` mostra os pixels do Mac no tamanho original.
@@ -116,7 +130,7 @@ O protótipo das janelas separadas, com o programa de teste:
     python3 -m mac68k demo
 
 Testes, sem interface gráfica (os de boot só rodam com a ROM; os de disco
-criam volumes HFS com `pip install machfs`):
+e de pasta precisam de `pip install machfs`):
 
     MAC68K_ROM=classic.rom python3 -m unittest discover -s tests
 
@@ -125,15 +139,15 @@ e `sh tests/demo/build.sh`.
 
 ## Próximos passos
 
-1. Janelas separadas sobre o Window Manager da ROM, cada uma com a
-   barra de título do libadwaita, e menus do programa no GNOME. Uma
-   extensão opcional do GNOME Shell para posicionar paletas ao lado do
-   documento.
-2. Abrir um programa direto, sem passar pelo Finder.
-3. Arquivos: uma pasta do Linux como volume do Mac, imagens HFS.
-4. Teclado completo, área de transferência, cursor e som.
-5. App com tela de início, um atalho no menu de aplicativos para cada
-   programa do Mac, AppImage.
-6. Cor, com uma ROM de Mac II 32 bits.
+1. O Finder no GNOME: abrir documentos do Mac com dois cliques no
+   Nautilus, tipo e criador como tipos MIME com ícone, Lixeira e ejetar,
+   "Get Info" nas Propriedades do Nautilus, atalhos para os acessórios.
+2. Janelas separadas sobre o Window Manager da ROM, cada uma com a
+   barra de título do libadwaita. Uma extensão opcional do GNOME Shell
+   para posicionar paletas ao lado do documento.
+3. Teclado completo, área de transferência, cursor e som.
+4. AppImage.
+5. Cor e System 7, com uma ROM de Mac II 32 bits; a pasta do Linux ao vivo
+   pelo extfs do Basilisk II.
 
 Créditos e licenças: [CREDITOS.md](CREDITOS.md). Licença: GPL 3 ou posterior.
