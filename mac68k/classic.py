@@ -208,7 +208,7 @@ class Classic:
     when it quits."""
 
     def __init__(self, rom, rom_disk=None, clock=None, disks=(), disk_mode="cow", launch=None,
-                 folders=()):
+                 folders=(), documents=()):
         if rom.family != "classic" or not rom.intact:
             raise BootError("esta ROM não é de um Mac SE/Classic intacto")
         self.rom = rom
@@ -226,9 +226,11 @@ class Classic:
         if rom_disk:
             data = data[:0x3F83C] + struct.pack(">H", NOP) + data[0x3F83E:]
         self.launch = launch
+        self.documents = list(documents)  # Mac paths the program opens, as from the Finder
         self.launch_state = None         # None, "hooked", "launched", "quit", "failed"
         self.launch_error = 0
         self.app_icon = None             # the launched program's ICN#, once it runs
+        self.doc_icons = {}              # and its documents' (type -> ICN#)
         self.menu_choice = None
         self.menu_choice_at = 0
         self.menu_return = None
@@ -544,12 +546,15 @@ class Classic:
         if self.launch_state == "launched" and self.app_icon is None \
                 and self.app_name != self.shell and toolbox.windows(self.m):
             try:
-                self.app_icon = toolbox.app_icon(self) or b""
+                icons = toolbox.bundle_icons(self)
             except BootError:
-                self.app_icon = b""
+                icons = {}
+            self.app_icon = icons.pop(b"APPL", b"")
+            self.doc_icons = icons
             return
         if self.launch_state == "hooked":
-            if self.launch.split(":")[0] in self.volumes():
+            mounted = self.volumes()
+            if all(p.split(":")[0] in mounted for p in [self.launch] + self.documents):
                 err = self._prepare_launch()
                 if err:
                     self.launch_state, self.launch_error = "failed", err
@@ -626,11 +631,63 @@ class Classic:
             err = self._trap_err(0xA00C, pb)            # _GetFileInfo
             if not err and m.r32(pb + 32) != 0x4150504C:   # fdType 'APPL'
                 err = -192                              # resNotFound: not an application
+            if not err and self.documents:
+                err = self._app_files(pb)
             return err
         finally:
             t = Regs()
             t.a[0] = pb
             self.execute68k_trap(0xA01F, t)             # DisposePtr
+
+    def _app_files(self, pb):
+        """The documents to open, in the Finder information the program
+        reads with CountAppFiles/GetAppFiles (Inside Macintosh II-55):
+        message (0 = open), count, then for each document a working
+        directory for its folder, its type, a version number and its name
+        (padded to an even length). The handle is in the system heap, so
+        it outlives _Launch's new application heap."""
+        m = self.m
+        files = []
+        for path in self.documents:
+            folder, _, name = path.rpartition(":")
+            if not folder or not 0 < len(name) < 32:
+                return -37                              # bdNamErr
+            m.wbytes(pb, bytes(128))
+            folder_name = (folder + ":").encode("mac_roman")[:255]
+            m.wbytes(pb + 128, bytes([len(folder_name)]) + folder_name)
+            m.w32(pb + ioNamePtr, pb + 128)
+            m.w32(pb + 28, 0x4552494B)                  # ioWDProcID 'ERIK', as the Finder
+            t = Regs()
+            t.a[0], t.d[0] = pb, 1                      # _OpenWD
+            self.execute68k_trap(0xA260, t)
+            err = ((t.d[0] & 0xFFFF) ^ 0x8000) - 0x8000
+            if err:
+                return err
+            wd = m.r16(pb + ioVRefNum)
+            mac_name = name.encode("mac_roman")
+            m.wbytes(pb, bytes(128))
+            m.wbytes(pb + 128, bytes([len(mac_name)]) + mac_name)
+            m.w32(pb + ioNamePtr, pb + 128)
+            m.w16(pb + ioVRefNum, wd)
+            err = self._trap_err(0xA00C, pb)            # _GetFileInfo
+            if err:
+                return err
+            entry = struct.pack(">HIH", wd, m.r32(pb + 32), 0) + bytes([len(mac_name)]) + mac_name
+            files.append(entry + bytes(len(entry) & 1))
+        data = struct.pack(">HH", 0, len(files)) + b"".join(files)
+        t = Regs()
+        t.d[0] = len(data)
+        self.execute68k_trap(0xA522, t)                 # NewHandleSys
+        if not t.a[0]:
+            return -108
+        m.wbytes(m.r32(t.a[0]) & 0xFFFFFF, data)
+        old = m.r32(0xAEC)                              # AppParmHandle
+        m.w32(0xAEC, t.a[0])
+        if old:
+            t = Regs()
+            t.a[0] = old
+            self.execute68k_trap(0xA023, t)             # DisposeHandle
+        return 0
 
     def _trap_err(self, trap, pb):
         t = Regs()

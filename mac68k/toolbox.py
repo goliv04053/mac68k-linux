@@ -138,25 +138,26 @@ def fourcc(s):
 CurApRefNum = 0x900
 
 
-def app_icon(mac):
-    """The running program's own icon as the Finder shows it: 128 bytes of
-    32x32 picture and 128 of mask (its ICN#), found through its BNDL and
-    FREF resources. None if it has none. Runs in the program's context."""
+def bundle_icons(mac):
+    """The running program's icons as the Finder shows them, by file type:
+    {b"APPL": its own icon, b"STAK": its documents', ...}, each 128 bytes of
+    32x32 picture and 128 of mask (an ICN#), found through its BNDL and FREF
+    resources. A program without a BNDL gets its first ICN# as APPL. Runs in
+    the program's context."""
     m = mac.m
     ref = m.s16(CurApRefNum)
     old = call(mac, 0xA994, result=2)                          # CurResFile
     call(mac, 0xA998, (2, ref))                                # UseResFile
     try:
-        icon_id = None
+        locals_ = {}                                           # local id -> type
         bndl = _get1(mac, "BNDL", None)
+        icon_ids = {}
         if bndl:
-            local = None
             for i in range(1, call(mac, 0xA80D, (4, fourcc("FREF")), result=2) + 1):
                 h = call(mac, 0xA80E, (4, fourcc("FREF")), (2, i), result=4)   # Get1IndResource
                 p = m.r32(h) if h else 0
-                if p and m.r32(p) == fourcc("APPL"):
-                    local = m.s16(p + 4)
-                    break
+                if p:
+                    locals_.setdefault(m.s16(p + 4), bytes(m.rbytes(p, 4)))
             p = m.r32(bndl)
             ntypes = m.s16(p + 6) + 1
             q = p + 8
@@ -164,18 +165,28 @@ def app_icon(mac):
                 rtype, n = m.r32(q), m.s16(q + 4) + 1
                 q += 6
                 for _ in range(n if 0 < n < 64 else 0):
-                    if rtype == fourcc("ICN#") and m.s16(q) == local:
-                        icon_id = m.s16(q + 2)
+                    if rtype == fourcc("ICN#") and m.s16(q) in locals_:
+                        icon_ids[locals_[m.s16(q)]] = m.s16(q + 2)
                     q += 4
-        h = _get1(mac, "ICN#", icon_id) if icon_id is not None else 0
-        if not h:
-            # no BNDL: the program's first ICN#
-            if call(mac, 0xA80D, (4, fourcc("ICN#")), result=2):
-                h = call(mac, 0xA80E, (4, fourcc("ICN#")), (2, 1), result=4)
-        p = m.r32(h) if h else 0
-        return bytes(m.rbytes(p, 256)) if p else None
+        icons = {}
+        for ftype, rid in icon_ids.items():
+            h = _get1(mac, "ICN#", rid)
+            p = m.r32(h) if h else 0
+            if p:
+                icons[ftype] = bytes(m.rbytes(p, 256))
+        if b"APPL" not in icons and call(mac, 0xA80D, (4, fourcc("ICN#")), result=2):
+            h = call(mac, 0xA80E, (4, fourcc("ICN#")), (2, 1), result=4)
+            p = m.r32(h) if h else 0
+            if p:
+                icons[b"APPL"] = bytes(m.rbytes(p, 256))
+        return icons
     finally:
         call(mac, 0xA998, (2, old))
+
+
+def app_icon(mac):
+    """The running program's own icon (an ICN#), or None."""
+    return bundle_icons(mac).get(b"APPL")
 
 
 def _get1(mac, rtype, rid):

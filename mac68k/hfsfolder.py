@@ -161,8 +161,10 @@ class FolderDisk:
         with open(native, "wb") as f:
             f.write(data)
         info = bytes(obj.type) + bytes(obj.creator)
-        guess = BY_EXTENSION.get(os.path.splitext(p[-1])[1].lower())
-        if any(info) and info != b"????????" and info != b"".join(guess or ()):
+        from .mactypes import guess
+        kind = guess(p[-1], data[:64])
+        known = kind.type + kind.creator if kind else None
+        if any(info) and info != b"????????" and info != known:
             with open(native + ".idump", "wb") as f:
                 f.write(info)
         else:
@@ -183,17 +185,14 @@ class FolderDisk:
         self.synced += 1
 
 
-# Linux files without a .idump: a few kinds the Mac knows by type
-BY_EXTENSION = {".txt": (b"TEXT", b"ttxt"), ".text": (b"TEXT", b"ttxt")}
-
-
 def _guess_type(obj, p):
-    ext = os.path.splitext(p[-1])[1].lower()
-    kind = BY_EXTENSION.get(ext)
+    """Type and creator for a Linux file without a .idump (mactypes.py)."""
+    from .mactypes import guess
+    kind = guess(p[-1], bytes(obj.data[:64]))
     if kind is None:
         return
-    obj.type, obj.creator = kind
-    if kind[0] in TEXT_TYPES:
+    obj.type, obj.creator = kind.type, kind.creator
+    if kind.type in TEXT_TYPES:
         try:
             text = bytes(obj.data).decode("utf-8")
         except UnicodeDecodeError:
